@@ -405,6 +405,29 @@ std::vector<Ppk2LogEntry> list_ppk2_logs(const std::string& log_dir) {
     return entries;
 }
 
+bool delete_ppk2_log(const std::string& path, std::string& error) {
+    error.clear();
+    if (path.empty() || path.size() < 8 ||
+        path.compare(path.size() - 7, 7, ".ppklog") != 0) {
+        error = "无效的日志路径";
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) {
+        error = "日志文件不存在";
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        error = "不是普通文件";
+        return false;
+    }
+    if (::unlink(path.c_str()) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    return true;
+}
+
 bool load_ppk2_log(const std::string& path,
                    Ppk2LogData& out,
                    std::string& error,

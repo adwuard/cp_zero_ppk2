@@ -115,6 +115,14 @@ void IconButton::set_enabled(bool enabled) {
     apply_theme(view_model_.is_dark_mode());
 }
 
+void IconButton::set_active(bool active) {
+    if (active_ == active) {
+        return;
+    }
+    active_ = active;
+    apply_theme(view_model_.is_dark_mode());
+}
+
 void IconButton::theme_observer_cb(lv_observer_t* observer, lv_subject_t* subject) {
     auto* button = static_cast<IconButton*>(lv_observer_get_user_data(observer));
     if (!button) {
@@ -136,7 +144,12 @@ void IconButton::apply_theme(bool dark_mode) {
         return;
     }
 
-    lv_obj_set_style_text_color(label_, dark_mode ? dark_color_ : light_color_, 0);
+    if (active_) {
+        lv_obj_set_style_text_color(label_, view::palette(dark_mode).success, 0);
+    }
+    else {
+        lv_obj_set_style_text_color(label_, dark_mode ? dark_color_ : light_color_, 0);
+    }
     apply_indicator_style();
 }
 
@@ -147,7 +160,12 @@ void IconButton::apply_indicator_style() {
 
     const bool show_indicator = enabled_ && !text_.empty();
     lv_obj_set_style_bg_opa(indicator_, show_indicator ? LV_OPA_70 : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(indicator_, view_model_.is_dark_mode() ? dark_color_ : light_color_, 0);
+    const auto pal = view::palette(view_model_.is_dark_mode());
+    lv_obj_set_style_bg_color(indicator_,
+                              enabled_ && active_ ? pal.success
+                                                  : (view_model_.is_dark_mode() ? dark_color_
+                                                                                : light_color_),
+                              0);
     lv_obj_align(indicator_, LV_ALIGN_BOTTOM_MID, 0, kIndicatorY);
 }
 

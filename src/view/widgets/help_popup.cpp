@@ -35,12 +35,12 @@ const HelpPageRows kPpk2Rows = {
     "PPK2",
     "PPK2",
     {{
-        {"ENTER", "ENTER", "运行 / 暂停采样 · 返回实时", "Run / pause · back to live"},
-        {"←/→ · W/S", "←/→ · W/S", "曲线平移 · Y轴滚动", "Pan · scroll Y"},
-        {"↑ / ↓", "↑ / ↓", "缩放曲线 / 切换采样率", "Zoom chart / cycle rate"},
-        {"DEL / L / G", "DEL / L / G", "清空 · 记录日志 · 逻辑输入", "Clear · log · logic in"},
-        {"R / F / T", "R / F / T", "复位 · 全览 · 明暗主题", "Reset · fit · theme"},
-        {"5 / 6 / 7 / 8", "5 / 6 / 7 / 8", "串口 · 电源 · 视图 · 日志", "Ports · power · view · logs"},
+        {"ENTER", "ENTER", "运行 / 暂停 · 返回实时", "Run / pause · back to live"},
+        {"←→ ↑↓ W/S", "←→ ↑↓ W/S", "平移 · 缩放 · Y轴滚动", "Pan · zoom · scroll Y"},
+        {"F/X/Z/C", "F/X/Z/C", "方向键层 ↑↓←→（免 Fn）", "Arrow layer ↑↓←→ (no Fn)"},
+        {"DEL / L", "DEL / L", "清空 · 记录日志", "Clear · log"},
+        {"R / A / T", "R / A / T", "复位 · 全览 · 明暗主题", "Reset · fit · theme"},
+        {"4 5 6 7 8", "4 5 6 7 8", "输出/退出 设备 配置 视图 日志", "Out/Exit Dev Config View Logs"},
     }},
     6,
 };
@@ -57,12 +57,12 @@ const HelpPageRows kPpk2PortsRows = {
     4,
 };
 
-const HelpPageRows kPpk2PowerRows = {
-    "电源与采样",
-    "Power & rate",
+const HelpPageRows kPpk2ConfigRows = {
+    "配置",
+    "Config",
     {{
         {"↑ / ↓", "↑ / ↓", "选择设置项", "Select option"},
-        {"← / →", "← / →", "切换模式 / 输出 / 电压 / 采样率", "Mode / output / VDD / rate"},
+        {"← / →", "← / →", "切换选项或调整数值", "Cycle option or adjust value"},
         {"ENTER", "ENTER", "应用设置", "Apply settings"},
         {"ESC", "ESC", "取消", "Cancel"},
     }},
@@ -75,22 +75,22 @@ const HelpPageRows kPpk2LogRows = {
     {{
         {"↑ / ↓", "↑ / ↓", "选择日志", "Select log"},
         {"ENTER", "ENTER", "打开并查看日志曲线", "Open log chart"},
-        {"L", "L", "开始 / 停止记录日志", "Start / stop logging"},
-        {"R / ESC", "R / ESC", "刷新日志 · 关闭", "Refresh · close"},
-    }},
-    4,
-};
-
-const HelpPageRows kPpk2LogicRows = {
-    "逻辑输入",
-    "Logic inputs",
-    {{
-        {"↑ / ↓", "↑ / ↓", "选择输入 D0–D7", "Select input D0–D7"},
-        {"ENTER", "ENTER", "显示 / 隐藏该通道", "Show / hide channel"},
-        {"A", "A", "显示全部通道", "Show all channels"},
+        {"D / DEL", "D / DEL", "删除所选日志", "Delete selected log"},
+        {"L / R", "L / R", "记录日志 · 刷新列表", "Log · refresh"},
         {"ESC", "ESC", "关闭", "Close"},
     }},
-    4,
+    5,
+};
+
+const HelpPageRows kPpk2OutputRows = {
+    "DUT 输出",
+    "DUT output",
+    {{
+        {"← / →", "← / →", "选择 开启 / 取消 / 修改", "Select ON / Cancel / Modify"},
+        {"ENTER", "ENTER", "确认所选操作", "Confirm selected option"},
+        {"ESC", "ESC", "取消并关闭", "Cancel and close"},
+    }},
+    3,
 };
 
 
@@ -160,13 +160,13 @@ void HelpPopup::build() {
         lv_obj_clear_flag(widgets.row, LV_OBJ_FLAG_SCROLLABLE);
 
         widgets.key = lv_label_create(widgets.row);
-        lv_obj_set_width(widgets.key, 96);
+        lv_obj_set_width(widgets.key, 92);
         lv_obj_set_style_text_font(widgets.key, key_font ? key_font : &lv_font_montserrat_12, 0);
         lv_obj_set_style_text_align(widgets.key, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_align(widgets.key, LV_ALIGN_LEFT_MID, 0, 0);
 
         widgets.action = lv_label_create(widgets.row);
-        lv_obj_set_width(widgets.action, 170);
+        lv_obj_set_width(widgets.action, 176);
         lv_label_set_long_mode(widgets.action, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(widgets.action,
                                    action_font ? action_font : &lv_font_montserrat_12,
@@ -226,13 +226,13 @@ void HelpPopup::update_rows(model::AppPage page) {
             content = &kPpk2PortsRows;
             break;
         case viewmodel::Ppk2Overlay::Power:
-            content = &kPpk2PowerRows;
+            content = &kPpk2ConfigRows;
             break;
         case viewmodel::Ppk2Overlay::Log:
             content = &kPpk2LogRows;
             break;
-        case viewmodel::Ppk2Overlay::Logic:
-            content = &kPpk2LogicRows;
+        case viewmodel::Ppk2Overlay::Output:
+            content = &kPpk2OutputRows;
             break;
         case viewmodel::Ppk2Overlay::None:
         default:
@@ -240,6 +240,10 @@ void HelpPopup::update_rows(model::AppPage page) {
             break;
     }
 
+    lv_label_set_text(title_, i18n::tr("键盘帮助", "Keyboard Help"));
+    lv_label_set_text(footer_,
+                      i18n::tr("FN+H 帮助   FN+J 截图   ESC 关闭",
+                               "FN+H Help   FN+J Screenshot   ESC Close"));
     lv_label_set_text(page_badge_, i18n::tr(content->badge_zh, content->badge_en));
     for (std::size_t i = 0; i < rows_.size(); ++i) {
         if (i >= content->count) {

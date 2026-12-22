@@ -34,6 +34,7 @@ public:
     void set_text(const char* text);
     void set_font(const lv_font_t* font);
     void set_enabled(bool enabled);
+    void set_active(bool active);
 
 private:
     static void theme_observer_cb(lv_observer_t* observer, lv_subject_t* subject);
@@ -54,6 +55,7 @@ private:
     lv_obj_t* label_{nullptr};
     lv_obj_t* indicator_{nullptr};
     bool enabled_{true};
+    bool active_{false};
 
 };
 

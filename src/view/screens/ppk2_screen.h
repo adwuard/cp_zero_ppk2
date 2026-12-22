@@ -32,6 +32,7 @@ private:
     static constexpr int kLogicCount = 8;
     static constexpr int kListRows = 4;
     static constexpr int kPowerRows = 4;
+    static constexpr int kConfirmOptions = 3;
 
     void refresh();
     void refresh_status(bool dark, const view::ThemePalette& pal);
@@ -41,8 +42,9 @@ private:
     void refresh_overlay(bool dark, const view::ThemePalette& pal);
     void refresh_ports_list(const view::ThemePalette& pal, bool dark);
     void refresh_logs_list(const view::ThemePalette& pal, bool dark);
+    void refresh_log_delete_confirm(const view::ThemePalette& pal, bool dark);
     void refresh_power_overlay(const view::ThemePalette& pal, bool dark);
-    void refresh_logic_overlay(const view::ThemePalette& pal, bool dark);
+    void refresh_output_confirm(const view::ThemePalette& pal, bool dark);
 
     void draw_sparkline(bool dark, const view::ThemePalette& pal);
     void draw_chart(bool dark, const view::ThemePalette& pal);
@@ -99,10 +101,13 @@ private:
     lv_obj_t* power_rows_[kPowerRows]{};
     lv_obj_t* power_caption_[kPowerRows]{};
     lv_obj_t* power_value_[kPowerRows]{};
-    lv_obj_t* logic_cells_[kLogicCount]{};
-    lv_obj_t* logic_names_[kLogicCount]{};
-    lv_obj_t* logic_value_[kLogicCount]{};
-    lv_obj_t* logic_eye_[kLogicCount]{};
+    lv_obj_t* config_scroll_track_{nullptr};
+    lv_obj_t* config_scroll_thumb_{nullptr};
+    int power_scroll_top_{0};
+    lv_obj_t* confirm_text_{nullptr};
+    lv_obj_t* confirm_note_{nullptr};
+    lv_obj_t* confirm_buttons_[kConfirmOptions]{};
+    lv_obj_t* confirm_labels_[kConfirmOptions]{};
 
     const lv_font_t* value_font_{nullptr};
     const lv_font_t* title_font_{nullptr};
@@ -110,14 +115,12 @@ private:
     const lv_font_t* small_font_{nullptr};
     const lv_font_t* small_bold_font_{nullptr};
     const lv_font_t* icon_font_{nullptr};
-    const lv_font_t* eye_font_{nullptr};
 
     struct ChartColumn {
         double mn{0.0};
         double mx{0.0};
         double sum{0.0};
         int count{0};
-        uint8_t logic{0};
     };
 
     std::vector<uint32_t> chart_buf_;

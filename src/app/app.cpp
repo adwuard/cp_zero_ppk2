@@ -218,54 +218,39 @@ private:
 
         if (key == LV_KEY_ESC) {
             if (long_pressed) {
-                if (exit_armed_ && exit_key_pressed_ == key) {
+                if (exit_armed_) {
                     toast_->hide();
                     view_model_.request_quit();
                 }
             }
             else {
-                arm_exit(key);
+                arm_exit();
             }
             return true;
         }
 
-        if (key == '4') {
-            if (long_pressed) {
-                if (exit_armed_ && exit_key_pressed_ == key) {
-                    toast_->hide();
-                    view_model_.request_quit();
-                }
-            }
-            else {
-                arm_exit(key);
-            }
-            return true;
-        }
-
-        if (key == '5' || key == '6' || key == '7' || key == '8') {
+        if (key == '4' || key == '5' || key == '6' || key == '7' || key == '8') {
             return false;
         }
 
         return view_model_.handle_key(key, long_pressed);
     }
 
-    void arm_exit(uint32_t key) {
-        exit_key_pressed_ = key;
+    void arm_exit() {
         exit_armed_ = true;
         toast_->show_persistent_highlighted(i18n::tr("按住 ", "Hold "),
-                                            key == '4' ? "4" : "ESC",
+                                            "ESC",
                                             i18n::tr(" 退出应用", " to exit"),
                                             view::widgets::ToastTone::Warning);
     }
 
     void handle_release(uint32_t key) {
-        if (key != exit_key_pressed_) {
+        if (key != LV_KEY_ESC) {
             return;
         }
         if (exit_armed_) {
             toast_->hide();
         }
-        exit_key_pressed_ = 0;
         exit_armed_ = false;
     }
 
@@ -287,7 +272,6 @@ private:
     viewmodel::BaseViewModel& view_model_;
     std::unique_ptr<view::widgets::Toast> toast_;
     std::unique_ptr<view::widgets::HelpPopup> help_popup_;
-    uint32_t exit_key_pressed_{0};
     bool exit_armed_{false};
 };
 

@@ -42,6 +42,7 @@ enum class ToastTone {
 struct NavItem {
     const char* label{""};
     bool enabled{false};
+    bool active{false};
 };
 
 enum class Ppk2Phase {
@@ -53,11 +54,11 @@ enum class Ppk2Phase {
 };
 
 enum class Ppk2Overlay {
-    None  = 0,
-    Ports = 1,
-    Power = 2,
-    Log   = 3,
-    Logic = 4,
+    None   = 0,
+    Ports  = 1,
+    Power  = 2,
+    Log    = 3,
+    Output = 4,
 };
 
 using ToastHandler = void (*)(void*,
@@ -102,7 +103,7 @@ public:
 
     // ----- ppk2 power profiler -----
     static constexpr int kPpk2RateCount = 5;
-    static constexpr int kPpk2LogicCount = 8;
+    static constexpr int kPpk2ConfigCount = 7;
     uint32_t ppk2_revision() const;
     Ppk2Phase ppk2_phase() const;
     std::string ppk2_phase_label() const;
@@ -141,7 +142,6 @@ public:
     int ppk2_zoom() const;
     int ppk2_pan() const;
     int ppk2_y_pan() const;
-    uint8_t ppk2_logic_visible() const;
     Ppk2Overlay ppk2_overlay() const;
     int ppk2_port_row() const;
     int ppk2_power_row() const;
@@ -149,15 +149,22 @@ public:
     int ppk2_draft_output() const;
     int ppk2_draft_vdd_mv() const;
     int ppk2_draft_rate_index() const;
+    int ppk2_draft_language() const;
+    int ppk2_draft_theme() const;
+    int ppk2_draft_autoconnect() const;
+    bool ppk2_auto_connect() const;
     int ppk2_log_row() const;
-    int ppk2_logic_row() const;
+    bool ppk2_log_delete_confirm() const;
+    int ppk2_log_delete_option() const;
+    const std::string& ppk2_log_delete_name() const;
+    int ppk2_confirm_option() const;
     void ppk2_open();
     void ppk2_refresh_ports();
     void ppk2_toggle_connect();
+    void ppk2_toggle_output();
     void ppk2_open_port_overlay();
     void ppk2_open_power_overlay();
     void ppk2_open_log_overlay();
-    void ppk2_open_logic_overlay();
     void ppk2_close_overlay();
     void ppk2_toggle_view_mode();
     void ppk2_toggle_stream();
@@ -172,6 +179,7 @@ public:
     void ppk2_chart_fit();
     void ppk2_refresh_storage();
     void ppk2_load_selected_log();
+    void ppk2_request_delete_log();
     void ppk2_exit_log_view();
 
 
@@ -227,6 +235,7 @@ private:
     };
     void ppk2_load_settings();
     void ppk2_save_settings();
+    void ppk2_set_language(int language);
     void bump_ppk2();
     void ppk2_tick_batch_bump();
     void ppk2_request_ports_scan(bool autoconnect);
@@ -282,9 +291,12 @@ private:
                            const std::string& name,
                            const std::string& error);
     void ppk2_request_storage_scan();
+    void ppk2_confirm_delete_log();
+    void ppk2_cancel_log_delete();
     bool handle_ppk2_overlay_key(uint32_t key);
     bool handle_ppk2_page_key(uint32_t key);
     void ppk2_apply_power_drafts();
+    void ppk2_apply_output(bool on);
     void ppk2_stop_logging_async();
     void ppk2_open_ports_picker();
     void start_ppk2_storage_timer();
@@ -356,6 +368,7 @@ private:
     std::vector<model::Ppk2LogEntry> ppk2_logs_;
     uint32_t ppk2_storage_gen_{0};
     bool ppk2_scan_inflight_{false};
+    bool ppk2_scan_pending_{false};
     lv_timer_t* ppk2_storage_timer_{nullptr};
     std::shared_ptr<model::Ppk2LogData> ppk2_loaded_;
     bool ppk2_viewing_log_{false};
@@ -366,7 +379,6 @@ private:
     int ppk2_zoom_{0};
     int ppk2_pan_{0};
     int ppk2_y_pan_{0};
-    uint8_t ppk2_logic_visible_{0xFF};
     Ppk2Overlay ppk2_overlay_{Ppk2Overlay::None};
     int ppk2_port_row_{0};
     int ppk2_power_row_{0};
@@ -374,8 +386,19 @@ private:
     int ppk2_draft_output_{0};
     int ppk2_draft_vdd_mv_{3300};
     int ppk2_draft_rate_index_{2};
+    int ppk2_draft_language_{0};
+    int ppk2_draft_theme_{0};
+    int ppk2_draft_autoconnect_{1};
+    int ppk2_language_{0};
+    int ppk2_language_orig_{0};
+    int ppk2_theme_orig_{0};
+    bool ppk2_auto_connect_{true};
     int ppk2_log_row_{0};
-    int ppk2_logic_row_{0};
+    bool ppk2_log_delete_confirm_{false};
+    int ppk2_log_delete_option_{0};
+    std::string ppk2_log_delete_path_;
+    std::string ppk2_log_delete_name_;
+    int ppk2_confirm_option_{1};
 
     // ppk2 worker (thread-owned)
     std::thread ppk2_thread_;

@@ -71,6 +71,7 @@ bool load_ppk2_log(const std::string& path,
                    Ppk2LogData& out,
                    std::string& error,
                    size_t max_points = 600000);
+bool delete_ppk2_log(const std::string& path, std::string& error);
 
 class Ppk2LogWriter {
 public:

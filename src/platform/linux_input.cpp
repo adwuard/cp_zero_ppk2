@@ -51,18 +51,10 @@ struct EvdevKeypad {
 #endif
 
 size_t nav_key_to_index(uint32_t key) {
-    switch (key) {
-        case '5':
-            return 0;
-        case '6':
-            return 1;
-        case '7':
-            return 2;
-        case '8':
-            return 3;
-        default:
-            return kNavKeyCount;
+    if (key >= '4' && key <= '8') {
+        return static_cast<size_t>(key - '4');
     }
+    return kNavKeyCount;
 }
 
 void dispatch_nav_key(uint32_t key) {

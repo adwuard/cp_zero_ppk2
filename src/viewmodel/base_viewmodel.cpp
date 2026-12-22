@@ -36,6 +36,27 @@ int wrap_index(int value, int count) {
     return value;
 }
 
+// The CardputerZero Fn layer puts Up/Down/Left/Right on F/X/Z/C; treat those base-layer
+// keys as arrows so the arrow layer works without holding or locking Fn.
+uint32_t normalize_arrow_key(uint32_t key) {
+    switch (key) {
+        case 'f':
+        case 'F':
+            return LV_KEY_UP;
+        case 'x':
+        case 'X':
+            return LV_KEY_DOWN;
+        case 'z':
+        case 'Z':
+            return LV_KEY_LEFT;
+        case 'c':
+        case 'C':
+            return LV_KEY_RIGHT;
+        default:
+            return key;
+    }
+}
+
 } // namespace
 
 BaseViewModel::BaseViewModel()
@@ -269,24 +290,34 @@ void BaseViewModel::set_page(model::AppPage page) {
 // ---------------------------------------------------------------------------
 
 NavItem BaseViewModel::nav_item(int index) const {
-    NavItem item{"", false};
+    NavItem item{"", false, false};
     switch (index) {
-        case 0: {
-            const bool connected =
-                ppk2_phase_ == Ppk2Phase::Idle || ppk2_phase_ == Ppk2Phase::Streaming;
-            item.label = connected ? "Unplug" : "Conn";
-            item.enabled = true;
+        case 0:
+            if (ppk2_viewing_log_) {
+                item.label = "Exit";
+                item.enabled = true;
+                item.active = false;
+            }
+            else {
+                item.label = "Out";
+                item.enabled = true;
+                item.active = ppk2_connected() && ppk2_output_on_;
+            }
             break;
-        }
         case 1:
-            item.label = "PWR";
+            item.label = "Device";
             item.enabled = true;
             break;
         case 2:
-            item.label = ppk2_chart_mode_ ? "Simple" : "Chart";
+            item.label = "Config";
             item.enabled = true;
             break;
         case 3:
+            item.label = "View";
+            item.enabled = true;
+            item.active = ppk2_chart_mode_;
+            break;
+        case 4:
             item.label = "Logs";
             item.enabled = true;
             break;
@@ -297,7 +328,7 @@ NavItem BaseViewModel::nav_item(int index) const {
 }
 
 void BaseViewModel::on_nav_click(int index) {
-    if (index < 0 || index >= 4) {
+    if (index < 0 || index >= 5) {
         return;
     }
     nav_action(index);
@@ -306,15 +337,23 @@ void BaseViewModel::on_nav_click(int index) {
 void BaseViewModel::nav_action(int index) {
     switch (index) {
         case 0:
-            ppk2_toggle_connect();
+            if (ppk2_viewing_log_) {
+                ppk2_exit_log_view();
+            }
+            else {
+                ppk2_toggle_output();
+            }
             break;
         case 1:
-            ppk2_open_power_overlay();
+            ppk2_toggle_connect();
             break;
         case 2:
-            ppk2_toggle_view_mode();
+            ppk2_open_power_overlay();
             break;
         case 3:
+            ppk2_toggle_view_mode();
+            break;
+        case 4:
             ppk2_open_log_overlay();
             break;
         default:
@@ -397,26 +436,54 @@ bool ppk2_logs_equal(const std::vector<model::Ppk2LogEntry>& a,
 } // namespace
 
 void BaseViewModel::ppk2_load_settings() {
+    ppk2_auto_connect_ = true;
     model::Ppk2Settings settings;
     std::string error;
     if (!model::load_ppk2_settings(settings, error)) {
         LOG_WARN("failed to load ppk2 settings: {}", error);
-        return;
+        ppk2_set_language(i18n::is_chinese() ? 1 : 0);
     }
-    ppk2_vdd_mv_ = std::clamp(settings.vdd_mv, 800, 5000);
-    ppk2_rate_index_ = ppk2_clamp_rate_index(settings.rate_index);
-    ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
-    ppk2_draft_rate_index_ = ppk2_rate_index_;
+    else {
+        ppk2_vdd_mv_ = std::clamp(settings.vdd_mv, 800, 5000);
+        ppk2_rate_index_ = ppk2_clamp_rate_index(settings.rate_index);
+        ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
+        ppk2_draft_rate_index_ = ppk2_rate_index_;
+        ppk2_auto_connect_ = settings.auto_connect != 0;
+        if (settings.dark_mode >= 0) {
+            const bool dark = settings.dark_mode != 0;
+            if (dark != is_dark_mode()) {
+                set_dark_mode(dark);
+            }
+        }
+        ppk2_set_language(settings.language >= 0 ? settings.language
+                                                 : (i18n::is_chinese() ? 1 : 0));
+    }
+    ppk2_language_orig_ = ppk2_language_;
+    ppk2_draft_language_ = ppk2_language_;
+    ppk2_theme_orig_ = is_dark_mode() ? 1 : 0;
+    ppk2_draft_theme_ = ppk2_theme_orig_;
+    ppk2_draft_autoconnect_ = ppk2_auto_connect_ ? 1 : 0;
 }
 
 void BaseViewModel::ppk2_save_settings() {
     model::Ppk2Settings settings;
     settings.vdd_mv = ppk2_vdd_mv_;
     settings.rate_index = ppk2_rate_index_;
+    settings.dark_mode = is_dark_mode() ? 1 : 0;
+    settings.language = ppk2_language_;
+    settings.auto_connect = ppk2_auto_connect_ ? 1 : 0;
     std::string error;
     if (!model::save_ppk2_settings(settings, error)) {
         LOG_WARN("failed to save ppk2 settings: {}", error);
     }
+}
+
+void BaseViewModel::ppk2_set_language(int language) {
+    ppk2_language_ = language != 0 ? 1 : 0;
+    i18n::set_language(ppk2_language_ != 0 ? i18n::Language::Chinese : i18n::Language::English);
+    update_title();
+    bump_nav();
+    bump_ppk2();
 }
 
 uint32_t BaseViewModel::ppk2_revision() const {
@@ -616,10 +683,6 @@ int BaseViewModel::ppk2_y_pan() const {
     return ppk2_y_pan_;
 }
 
-uint8_t BaseViewModel::ppk2_logic_visible() const {
-    return ppk2_logic_visible_;
-}
-
 Ppk2Overlay BaseViewModel::ppk2_overlay() const {
     return ppk2_overlay_;
 }
@@ -648,16 +711,44 @@ int BaseViewModel::ppk2_draft_rate_index() const {
     return ppk2_draft_rate_index_;
 }
 
+int BaseViewModel::ppk2_draft_language() const {
+    return ppk2_draft_language_;
+}
+
+int BaseViewModel::ppk2_draft_theme() const {
+    return ppk2_draft_theme_;
+}
+
+int BaseViewModel::ppk2_draft_autoconnect() const {
+    return ppk2_draft_autoconnect_;
+}
+
+bool BaseViewModel::ppk2_auto_connect() const {
+    return ppk2_auto_connect_;
+}
+
 int BaseViewModel::ppk2_log_row() const {
     return ppk2_log_row_;
 }
 
-int BaseViewModel::ppk2_logic_row() const {
-    return ppk2_logic_row_;
+bool BaseViewModel::ppk2_log_delete_confirm() const {
+    return ppk2_log_delete_confirm_;
+}
+
+int BaseViewModel::ppk2_log_delete_option() const {
+    return ppk2_log_delete_option_;
+}
+
+const std::string& BaseViewModel::ppk2_log_delete_name() const {
+    return ppk2_log_delete_name_;
+}
+
+int BaseViewModel::ppk2_confirm_option() const {
+    return ppk2_confirm_option_;
 }
 
 void BaseViewModel::ppk2_request_ports_scan(bool autoconnect) {
-    if (autoconnect) {
+    if (autoconnect && ppk2_auto_connect_) {
         ppk2_ports_autoconnect_ = true;
     }
     if (ppk2_ports_scan_inflight_) {
@@ -787,7 +878,6 @@ void BaseViewModel::ppk2_open() {
     ppk2_zoom_ = 0;
     ppk2_pan_ = 0;
     ppk2_y_pan_ = 0;
-    ppk2_logic_visible_ = 0xFF;
     ppk2_load_gen_++;
     ppk2_loading_log_ = false;
     ppk2_viewing_log_ = false;
@@ -795,8 +885,11 @@ void BaseViewModel::ppk2_open() {
     ppk2_viewed_name_.clear();
     ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
     ppk2_draft_rate_index_ = ppk2_rate_index_;
-    const bool want_auto = ppk2_phase_ == Ppk2Phase::Disconnected ||
-                           ppk2_phase_ == Ppk2Phase::Error;
+    ppk2_draft_language_ = ppk2_language_;
+    ppk2_draft_theme_ = is_dark_mode() ? 1 : 0;
+    ppk2_draft_autoconnect_ = ppk2_auto_connect_ ? 1 : 0;
+    const bool want_auto = ppk2_auto_connect_ && (ppk2_phase_ == Ppk2Phase::Disconnected ||
+                                                  ppk2_phase_ == Ppk2Phase::Error);
     ppk2_request_ports_scan(want_auto);
     ppk2_request_storage_scan();
     start_ppk2_storage_timer();
@@ -893,6 +986,54 @@ void BaseViewModel::ppk2_toggle_connect() {
     ppk2_open_ports_picker();
 }
 
+void BaseViewModel::ppk2_toggle_output() {
+    if (!ppk2_connected()) {
+        toast(i18n::tr("请先连接 PPK2", "Connect a PPK2 first"), ToastTone::Warning, 1600);
+        return;
+    }
+    if (ppk2_output_on_) {
+        ppk2_apply_output(false);
+        return;
+    }
+    if (!ppk2_smu_) {
+        toast(i18n::tr("安培表模式无法开关输出，按 Config 切回 SMU",
+                       "Amp meter mode — switch to SMU in Config"),
+              ToastTone::Warning, 2200);
+        return;
+    }
+    ppk2_confirm_option_ = 1;
+    ppk2_overlay_ = Ppk2Overlay::Output;
+    bump_ppk2();
+}
+
+void BaseViewModel::ppk2_apply_output(bool on) {
+    if (!ppk2_connected() || !ppk2_smu_) {
+        bump_ppk2();
+        bump_nav();
+        return;
+    }
+    if (on == ppk2_output_on_) {
+        bump_ppk2();
+        bump_nav();
+        return;
+    }
+    Ppk2Command cmd;
+    cmd.type = Ppk2Command::Type::SetOutput;
+    cmd.gen = ppk2_conn_gen_;
+    cmd.value = on ? 1 : 0;
+    ppk2_push(std::move(cmd));
+    ppk2_output_on_ = on;
+    ppk2_draft_smu_ = 1;
+    ppk2_draft_output_ = on ? 1 : 0;
+    ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
+    ppk2_draft_rate_index_ = ppk2_rate_index_;
+    toast(on ? std::string(i18n::tr("DUT 输出已开启", "DUT output ON"))
+             : std::string(i18n::tr("DUT 输出已关闭", "DUT output OFF")),
+          on ? ToastTone::Success : ToastTone::Default, 1600);
+    bump_ppk2();
+    bump_nav();
+}
+
 void BaseViewModel::ppk2_push(Ppk2Command command) {
     {
         std::lock_guard<std::mutex> lock(ppk2_cmd_mutex_);
@@ -909,13 +1050,20 @@ void BaseViewModel::ppk2_open_power_overlay() {
     ppk2_draft_output_ = ppk2_output_on_ ? 1 : 0;
     ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
     ppk2_draft_rate_index_ = ppk2_rate_index_;
+    ppk2_draft_language_ = ppk2_language_;
+    ppk2_language_orig_ = ppk2_language_;
+    ppk2_draft_theme_ = is_dark_mode() ? 1 : 0;
+    ppk2_theme_orig_ = ppk2_draft_theme_;
+    ppk2_draft_autoconnect_ = ppk2_auto_connect_ ? 1 : 0;
     ppk2_power_row_ = 0;
     ppk2_overlay_ = Ppk2Overlay::Power;
     bump_ppk2();
+    bump_nav();
 }
 
 void BaseViewModel::ppk2_open_log_overlay() {
     ppk2_overlay_ = Ppk2Overlay::Log;
+    ppk2_cancel_log_delete();
     if (!ppk2_logs_.empty()) {
         ppk2_log_row_ =
             std::clamp(ppk2_log_row_, 0, static_cast<int>(ppk2_logs_.size()) - 1);
@@ -927,14 +1075,9 @@ void BaseViewModel::ppk2_open_log_overlay() {
     bump_ppk2();
 }
 
-void BaseViewModel::ppk2_open_logic_overlay() {
-    ppk2_overlay_ = Ppk2Overlay::Logic;
-    ppk2_logic_row_ = std::clamp(ppk2_logic_row_, 0, kPpk2LogicCount - 1);
-    bump_ppk2();
-}
-
 void BaseViewModel::ppk2_close_overlay() {
     ppk2_overlay_ = Ppk2Overlay::None;
+    ppk2_cancel_log_delete();
     bump_ppk2();
 }
 
@@ -1143,6 +1286,18 @@ void BaseViewModel::ppk2_apply_power_drafts() {
     const int new_output = new_smu ? (ppk2_draft_output_ != 0 ? 1 : 0) : 0;
     const int new_vdd = std::clamp(ppk2_draft_vdd_mv_, 800, 5000);
     const int new_rate = std::clamp(ppk2_draft_rate_index_, 0, kPpk2RateCount - 1);
+    const bool new_auto_connect = ppk2_draft_autoconnect_ != 0;
+
+    if ((ppk2_draft_theme_ != 0) != is_dark_mode()) {
+        set_dark_mode(ppk2_draft_theme_ != 0);
+    }
+    if (ppk2_draft_language_ != ppk2_language_) {
+        ppk2_set_language(ppk2_draft_language_);
+    }
+    const bool auto_connect_changed = new_auto_connect != ppk2_auto_connect_;
+    ppk2_auto_connect_ = new_auto_connect;
+    const bool auto_connect_requested =
+        auto_connect_changed && ppk2_auto_connect_ && !ppk2_connected() && !ppk2_viewing_log_;
 
     if (!ppk2_connected()) {
         ppk2_smu_ = new_smu;
@@ -1152,8 +1307,10 @@ void BaseViewModel::ppk2_apply_power_drafts() {
         ppk2_draft_vdd_mv_ = new_vdd;
         ppk2_draft_rate_index_ = new_rate;
         ppk2_save_settings();
-        toast(i18n::tr("设置已保存，连接后生效", "Saved, applied on connect"), ToastTone::Success,
-              1700);
+        if (auto_connect_requested) {
+            ppk2_request_ports_scan(true);
+        }
+        toast(i18n::tr("设置已保存", "Settings saved"), ToastTone::Success, 1500);
         bump_ppk2();
         bump_nav();
         return;
@@ -1213,7 +1370,7 @@ void BaseViewModel::ppk2_apply_power_drafts() {
     ppk2_draft_vdd_mv_ = new_vdd;
     ppk2_draft_rate_index_ = new_rate;
     ppk2_save_settings();
-    toast(i18n::tr("电源设置已应用", "Power settings applied"), ToastTone::Success, 1600);
+    toast(i18n::tr("设置已应用", "Settings applied"), ToastTone::Success, 1600);
     bump_ppk2();
     bump_nav();
 }
@@ -1279,13 +1436,16 @@ void BaseViewModel::ppk2_exit_log_view() {
     ppk2_loaded_.reset();
     ppk2_viewed_name_.clear();
     bump_ppk2();
+    bump_nav();
 }
 
 void BaseViewModel::ppk2_request_storage_scan() {
     if (ppk2_scan_inflight_) {
+        ppk2_scan_pending_ = true;
         return;
     }
     ppk2_scan_inflight_ = true;
+    ppk2_scan_pending_ = false;
     const uint32_t sgen = ++ppk2_storage_gen_;
     enqueue([this, sgen] {
         model::Ppk2StorageInfo info = model::detect_ppk2_storage();
@@ -1295,13 +1455,16 @@ void BaseViewModel::ppk2_request_storage_scan() {
         }
         post_ui([this, sgen, info, logs = std::move(logs)]() mutable {
             ppk2_scan_inflight_ = false;
-            if (sgen != ppk2_storage_gen_ || shutting_down_.load()) {
+            if (shutting_down_.load()) {
                 return;
             }
-            if (model_.current_page() != model::AppPage::Ppk2) {
-                return;
+            if (sgen == ppk2_storage_gen_ && model_.current_page() == model::AppPage::Ppk2) {
+                ppk2_apply_storage(info, logs);
             }
-            ppk2_apply_storage(info, logs);
+            if (ppk2_scan_pending_) {
+                ppk2_scan_pending_ = false;
+                ppk2_request_storage_scan();
+            }
         });
     });
 }
@@ -1322,6 +1485,15 @@ void BaseViewModel::ppk2_apply_storage(const model::Ppk2StorageInfo& info,
     }
     else {
         ppk2_log_row_ = 0;
+    }
+    if (ppk2_log_delete_confirm_) {
+        const bool still_present =
+            std::any_of(ppk2_logs_.begin(), ppk2_logs_.end(), [this](const model::Ppk2LogEntry& e) {
+                return e.path == ppk2_log_delete_path_;
+            });
+        if (!still_present) {
+            ppk2_cancel_log_delete();
+        }
     }
     if (ppk2_logging_ && !info.available()) {
         toast(i18n::tr("存储不可用，已停止记录", "Storage unavailable, logging stopped"),
@@ -1370,6 +1542,79 @@ void BaseViewModel::ppk2_load_selected_log() {
     });
 }
 
+void BaseViewModel::ppk2_request_delete_log() {
+    if (ppk2_logging_) {
+        toast(i18n::tr("正在记录，请先按 L 停止", "Logging — press L to stop first"),
+              ToastTone::Warning, 2000);
+        return;
+    }
+    if (ppk2_logs_.empty()) {
+        toast(i18n::tr("暂无可删除的日志", "No logs to delete yet"), ToastTone::Default, 1500);
+        return;
+    }
+    const int idx = std::clamp(ppk2_log_row_, 0, static_cast<int>(ppk2_logs_.size()) - 1);
+    const model::Ppk2LogEntry& entry = ppk2_logs_[idx];
+    ppk2_log_delete_path_ = entry.path;
+    ppk2_log_delete_name_ = entry.name;
+    ppk2_log_delete_option_ = 0;
+    ppk2_log_delete_confirm_ = true;
+    bump_ppk2();
+}
+
+void BaseViewModel::ppk2_cancel_log_delete() {
+    ppk2_log_delete_confirm_ = false;
+    ppk2_log_delete_option_ = 0;
+    ppk2_log_delete_path_.clear();
+    ppk2_log_delete_name_.clear();
+}
+
+void BaseViewModel::ppk2_confirm_delete_log() {
+    const std::string path = ppk2_log_delete_path_;
+    const std::string name = ppk2_log_delete_name_;
+    ppk2_cancel_log_delete();
+    if (path.empty()) {
+        bump_ppk2();
+        return;
+    }
+    enqueue([this, path, name] {
+        std::string error;
+        const bool ok = model::delete_ppk2_log(path, error);
+        post_ui([this, ok, path, name, error] {
+            if (shutting_down_.load()) {
+                return;
+            }
+            if (ok) {
+                auto& logs = ppk2_logs_;
+                logs.erase(std::remove_if(logs.begin(), logs.end(),
+                                          [&path](const model::Ppk2LogEntry& e) {
+                                              return e.path == path;
+                                          }),
+                           logs.end());
+                if (!logs.empty()) {
+                    ppk2_log_row_ =
+                        std::clamp(ppk2_log_row_, 0, static_cast<int>(logs.size()) - 1);
+                }
+                else {
+                    ppk2_log_row_ = 0;
+                }
+                if (ppk2_viewing_log_ && ppk2_viewed_name_ == name) {
+                    ppk2_exit_log_view();
+                }
+                toast(std::string(i18n::tr("已删除 ", "Deleted ")) + name, ToastTone::Success,
+                      1600);
+            }
+            else {
+                toast(std::string(i18n::tr("删除失败：", "Delete failed: ")) +
+                          (error.empty() ? std::string(i18n::tr("未知错误", "Unknown error"))
+                                         : error),
+                      ToastTone::Error, 2200);
+            }
+            ppk2_request_storage_scan();
+            bump_ppk2();
+        });
+    });
+}
+
 void BaseViewModel::ppk2_apply_loaded(uint32_t load_gen,
                                       bool ok,
                                       std::shared_ptr<model::Ppk2LogData> data,
@@ -1394,8 +1639,10 @@ void BaseViewModel::ppk2_apply_loaded(uint32_t load_gen,
     ppk2_pan_ = 0;
     ppk2_y_pan_ = 0;
     ppk2_overlay_ = Ppk2Overlay::None;
+    ppk2_cancel_log_delete();
     toast(std::string(i18n::tr("已载入日志 ", "Loaded log ")) + name, ToastTone::Success, 1800);
     bump_ppk2();
+    bump_nav();
 }
 
 void BaseViewModel::start_ppk2_storage_timer() {
@@ -1424,6 +1671,7 @@ void BaseViewModel::ppk2_storage_timer_cb(lv_timer_t* timer) {
 }
 
 bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
+    key = normalize_arrow_key(key);
     switch (ppk2_overlay_) {
         case Ppk2Overlay::Ports: {
             const int count = static_cast<int>(ppk2_ports_.size());
@@ -1462,19 +1710,17 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
         }
         case Ppk2Overlay::Power: {
             if (key == LV_KEY_UP) {
-                ppk2_power_row_ = wrap_index(ppk2_power_row_ - 1, 4);
+                ppk2_power_row_ = wrap_index(ppk2_power_row_ - 1, kPpk2ConfigCount);
                 bump_ppk2();
                 return true;
             }
             if (key == LV_KEY_DOWN) {
-                ppk2_power_row_ = wrap_index(ppk2_power_row_ + 1, 4);
+                ppk2_power_row_ = wrap_index(ppk2_power_row_ + 1, kPpk2ConfigCount);
                 bump_ppk2();
                 return true;
             }
-            if (key == LV_KEY_LEFT || key == 'z' || key == 'Z' || key == LV_KEY_RIGHT ||
-                key == 'c' || key == 'C') {
-                const int delta =
-                    (key == LV_KEY_RIGHT || key == 'c' || key == 'C') ? 1 : -1;
+            if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT) {
+                const int delta = key == LV_KEY_RIGHT ? 1 : -1;
                 switch (ppk2_power_row_) {
                     case 0:
                         ppk2_draft_smu_ = ppk2_draft_smu_ ? 0 : 1;
@@ -1495,10 +1741,22 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
                         ppk2_draft_rate_index_ = std::clamp(
                             ppk2_draft_rate_index_ - delta, 0, kPpk2RateCount - 1);
                         break;
+                    case 4:
+                        ppk2_draft_language_ = ppk2_draft_language_ ? 0 : 1;
+                        ppk2_set_language(ppk2_draft_language_);
+                        break;
+                    case 5:
+                        ppk2_draft_theme_ = ppk2_draft_theme_ ? 0 : 1;
+                        set_dark_mode(ppk2_draft_theme_ != 0);
+                        break;
+                    case 6:
+                        ppk2_draft_autoconnect_ = ppk2_draft_autoconnect_ ? 0 : 1;
+                        break;
                     default:
                         break;
                 }
                 bump_ppk2();
+                bump_nav();
                 return true;
             }
             if (key == LV_KEY_ENTER) {
@@ -1506,13 +1764,45 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
                 return true;
             }
             if (key == LV_KEY_ESC) {
+                if (ppk2_draft_theme_ != ppk2_theme_orig_) {
+                    set_dark_mode(ppk2_theme_orig_ != 0);
+                    ppk2_draft_theme_ = ppk2_theme_orig_;
+                }
+                if (ppk2_draft_language_ != ppk2_language_orig_) {
+                    ppk2_set_language(ppk2_language_orig_);
+                    ppk2_draft_language_ = ppk2_language_orig_;
+                }
                 ppk2_overlay_ = Ppk2Overlay::None;
                 bump_ppk2();
+                bump_nav();
                 return true;
             }
             return true;
         }
         case Ppk2Overlay::Log: {
+            if (ppk2_log_delete_confirm_) {
+                if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT) {
+                    ppk2_log_delete_option_ = ppk2_log_delete_option_ ? 0 : 1;
+                    bump_ppk2();
+                    return true;
+                }
+                if (key == LV_KEY_ENTER) {
+                    if (ppk2_log_delete_option_ == 1) {
+                        ppk2_confirm_delete_log();
+                    }
+                    else {
+                        ppk2_cancel_log_delete();
+                        bump_ppk2();
+                    }
+                    return true;
+                }
+                if (key == LV_KEY_ESC) {
+                    ppk2_cancel_log_delete();
+                    bump_ppk2();
+                    return true;
+                }
+                return true;
+            }
             const int count = static_cast<int>(ppk2_logs_.size());
             if (key == LV_KEY_UP) {
                 if (count > 0) {
@@ -1532,6 +1822,10 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
                 ppk2_load_selected_log();
                 return true;
             }
+            if (key == 'd' || key == 'D' || key == LV_KEY_BACKSPACE || key == LV_KEY_DEL) {
+                ppk2_request_delete_log();
+                return true;
+            }
             if (key == 'l' || key == 'L') {
                 ppk2_toggle_logging();
                 return true;
@@ -1543,37 +1837,47 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
             }
             if (key == LV_KEY_ESC) {
                 ppk2_overlay_ = Ppk2Overlay::None;
+                ppk2_cancel_log_delete();
                 bump_ppk2();
                 bump_nav();
                 return true;
             }
             return true;
         }
-        case Ppk2Overlay::Logic: {
-            if (key == LV_KEY_UP) {
-                ppk2_logic_row_ = wrap_index(ppk2_logic_row_ - 1, kPpk2LogicCount);
+        case Ppk2Overlay::Output: {
+            constexpr int kOptionCount = 3;
+            if (key == LV_KEY_LEFT) {
+                ppk2_confirm_option_ = wrap_index(ppk2_confirm_option_ - 1, kOptionCount);
                 bump_ppk2();
                 return true;
             }
-            if (key == LV_KEY_DOWN) {
-                ppk2_logic_row_ = wrap_index(ppk2_logic_row_ + 1, kPpk2LogicCount);
+            if (key == LV_KEY_RIGHT) {
+                ppk2_confirm_option_ = wrap_index(ppk2_confirm_option_ + 1, kOptionCount);
                 bump_ppk2();
                 return true;
             }
             if (key == LV_KEY_ENTER) {
-                const uint8_t bit = static_cast<uint8_t>(1U << ppk2_logic_row_);
-                ppk2_logic_visible_ ^= bit;
-                bump_ppk2();
-                return true;
-            }
-            if (key == 'a' || key == 'A') {
-                ppk2_logic_visible_ = 0xFF;
-                bump_ppk2();
+                const int option = ppk2_confirm_option_;
+                ppk2_overlay_ = Ppk2Overlay::None;
+                if (option == 0) {
+                    ppk2_apply_output(true);
+                }
+                else if (option == 2) {
+                    ppk2_open_power_overlay();
+                    ppk2_power_row_ = 2;
+                    bump_ppk2();
+                    bump_nav();
+                }
+                else {
+                    bump_ppk2();
+                    bump_nav();
+                }
                 return true;
             }
             if (key == LV_KEY_ESC) {
                 ppk2_overlay_ = Ppk2Overlay::None;
                 bump_ppk2();
+                bump_nav();
                 return true;
             }
             return true;
@@ -1585,17 +1889,16 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
 }
 
 bool BaseViewModel::handle_ppk2_page_key(uint32_t key) {
-    if (key == LV_KEY_LEFT || key == 'z' || key == 'Z') {
+    key = normalize_arrow_key(key);
+    if (key == LV_KEY_LEFT) {
         if (ppk2_chart_mode_) {
             ppk2_chart_pan(-1);
-            return true;
         }
         return true;
     }
-    if (key == LV_KEY_RIGHT || key == 'c' || key == 'C') {
+    if (key == LV_KEY_RIGHT) {
         if (ppk2_chart_mode_) {
             ppk2_chart_pan(1);
-            return true;
         }
         return true;
     }
@@ -1647,16 +1950,13 @@ bool BaseViewModel::handle_ppk2_page_key(uint32_t key) {
         ppk2_toggle_logging();
         return true;
     }
-    if (key == 'g' || key == 'G') {
-        ppk2_open_logic_overlay();
-        return true;
-    }
-    if (key == 'f' || key == 'F') {
+    if (key == 'a' || key == 'A') {
         ppk2_chart_fit();
         return true;
     }
     if (key == 't' || key == 'T') {
         toggle_dark_mode();
+        ppk2_save_settings();
         bump_nav();
         return true;
     }

@@ -9,6 +9,7 @@
 #include "base_widget.h"
 #include "base_viewmodel.h"
 #include "icon_button.h"
+#include "linux_input.h"
 
 #include <array>
 #include <memory>
@@ -39,8 +40,8 @@ private:
     static void update_icons_cb(lv_observer_t* observer, lv_subject_t* subject);
 
     viewmodel::BaseViewModel& view_model_;
-    std::array<std::unique_ptr<IconButton>, 4> icon_buttons_;
-    std::array<NavClick, 4> click_slots_{};
+    std::array<std::unique_ptr<IconButton>, platform::kNavKeyCount> icon_buttons_;
+    std::array<NavClick, platform::kNavKeyCount> click_slots_{};
     const lv_font_t* label_font_{nullptr};
     lv_observer_t* page_observer_{nullptr};
     lv_observer_t* rev_observer_{nullptr};

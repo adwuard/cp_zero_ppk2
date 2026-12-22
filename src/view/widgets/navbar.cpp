@@ -13,7 +13,7 @@
 namespace view::widgets {
 namespace {
 
-constexpr int32_t kNavButtonWidth  = 64;
+constexpr int32_t kNavButtonWidth  = 56;
 constexpr int32_t kNavButtonHeight = 20;
 
 } // namespace
@@ -104,6 +104,7 @@ void NavBar::update_icon_buttons() {
         const auto item = view_model_.nav_item(static_cast<int>(i));
         button->set_text(item.label);
         button->set_enabled(item.enabled);
+        button->set_active(item.active);
     }
 }
 

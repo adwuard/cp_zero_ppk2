@@ -83,6 +83,36 @@ bool load_ppk2_settings(Ppk2Settings& out, std::string& error) {
     out.rate_index = std::clamp(static_cast<int>(root.get_int("rate_index", kPpk2DefaultRateIndex)),
                                 0,
                                 static_cast<int>(kPpk2SampleRates.size()) - 1);
+    if (const auto* dark = root.find("dark_mode")) {
+        if (dark->is_bool()) {
+            out.dark_mode = dark->boolean() ? 1 : 0;
+        }
+        else if (dark->is_number()) {
+            out.dark_mode = dark->integer() != 0 ? 1 : 0;
+        }
+    }
+    if (const auto* language = root.find("language")) {
+        if (language->is_string()) {
+            const std::string value = language->string();
+            if (value == "zh" || value == "zh-CN" || value == "chinese") {
+                out.language = 1;
+            }
+            else if (value == "en" || value == "english") {
+                out.language = 0;
+            }
+        }
+        else if (language->is_number()) {
+            out.language = language->integer() != 0 ? 1 : 0;
+        }
+    }
+    if (const auto* auto_connect = root.find("auto_connect")) {
+        if (auto_connect->is_bool()) {
+            out.auto_connect = auto_connect->boolean() ? 1 : 0;
+        }
+        else if (auto_connect->is_number()) {
+            out.auto_connect = auto_connect->integer() != 0 ? 1 : 0;
+        }
+    }
     return true;
 }
 
@@ -97,12 +127,20 @@ bool save_ppk2_settings(const Ppk2Settings& settings, std::string& error) {
     }
     const std::string path = ppk2_settings_path();
     const std::string tmp = path + ".tmp";
+    const char* language = settings.language < 0 ? "system"
+                                                  : (settings.language != 0 ? "zh" : "en");
+    const char* dark_mode = settings.dark_mode < 0 ? "null"
+                                                   : (settings.dark_mode != 0 ? "true" : "false");
     const std::string body = "{\n  \"version\": 1,\n  \"vdd_mv\": " +
                              std::to_string(std::clamp(settings.vdd_mv, 800, 5000)) +
                              ",\n  \"rate_index\": " +
                              std::to_string(std::clamp(settings.rate_index,
                                                        0,
                                                        static_cast<int>(kPpk2SampleRates.size()) - 1)) +
+                             ",\n  \"dark_mode\": " + dark_mode +
+                             ",\n  \"language\": \"" + language + "\"" +
+                             ",\n  \"auto_connect\": " +
+                             (settings.auto_connect != 0 ? "true" : "false") +
                              "\n}\n";
 
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
