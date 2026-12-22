@@ -9,7 +9,6 @@
 #include "i18n.h"
 #include "serial_ports.h"
 #include "serial_session.h"
-#include "ui_const.h"
 
 #include "logger.h"
 
@@ -168,17 +167,27 @@ void BaseViewModel::worker_loop() {
 }
 
 void BaseViewModel::drain_ui() {
-    std::vector<std::function<void()>> batch;
-    {
-        std::lock_guard<std::mutex> lock(ui_mutex_);
-        batch.swap(ui_jobs_);
-    }
-    for (auto& job : batch) {
+    constexpr std::size_t kMaxJobsPerTick = 24;
+    constexpr auto kMaxTimePerTick = std::chrono::milliseconds(8);
+    const auto started = std::chrono::steady_clock::now();
+    for (std::size_t processed = 0; processed < kMaxJobsPerTick; ++processed) {
+        std::function<void()> job;
+        {
+            std::lock_guard<std::mutex> lock(ui_mutex_);
+            if (ui_jobs_.empty()) {
+                return;
+            }
+            job = std::move(ui_jobs_.front());
+            ui_jobs_.pop_front();
+        }
         if (shutting_down_.load()) {
-            break;
+            return;
         }
         if (job) {
             job();
+        }
+        if (std::chrono::steady_clock::now() - started >= kMaxTimePerTick) {
+            return;
         }
     }
 }
@@ -187,6 +196,7 @@ void BaseViewModel::async_timer_cb(lv_timer_t* timer) {
     auto* self = static_cast<BaseViewModel*>(lv_timer_get_user_data(timer));
     if (self) {
         self->drain_ui();
+        self->ppk2_tick_batch_bump();
     }
 }
 
@@ -224,6 +234,19 @@ void BaseViewModel::bump_ppk2() {
     ppk2_rev_subject_.set(ppk2_rev_subject_.value() + 1);
 }
 
+void BaseViewModel::ppk2_tick_batch_bump() {
+    if (!ppk2_batch_bump_pending_) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - ppk2_last_batch_bump_ < std::chrono::milliseconds(100)) {
+        return;
+    }
+    ppk2_batch_bump_pending_ = false;
+    ppk2_last_batch_bump_ = now;
+    bump_ppk2();
+}
+
 void BaseViewModel::toast(const std::string& message, ToastTone tone, uint32_t duration_ms) {
     if (toast_handler_) {
         toast_handler_(toast_user_data_, message, tone, duration_ms, false);
@@ -248,26 +271,23 @@ void BaseViewModel::set_page(model::AppPage page) {
 NavItem BaseViewModel::nav_item(int index) const {
     NavItem item{"", false};
     switch (index) {
-        case 0:
-            item.icon = view::ICON_SIGN_OUT;
+        case 0: {
+            const bool connected =
+                ppk2_phase_ == Ppk2Phase::Idle || ppk2_phase_ == Ppk2Phase::Streaming;
+            item.label = connected ? "Unplug" : "Conn";
             item.enabled = true;
             break;
+        }
         case 1:
-            item.icon = (ppk2_phase_ == Ppk2Phase::Idle || ppk2_phase_ == Ppk2Phase::Streaming)
-                            ? view::ICON_PLUGS_CONNECTED
-                            : view::ICON_PLUG;
+            item.label = "PWR";
             item.enabled = true;
             break;
         case 2:
-            item.icon = view::ICON_LIGHTNING;
+            item.label = ppk2_chart_mode_ ? "Simple" : "Chart";
             item.enabled = true;
             break;
         case 3:
-            item.icon = ppk2_chart_mode_ ? view::ICON_STACK : view::ICON_SLIDERS;
-            item.enabled = true;
-            break;
-        case 4:
-            item.icon = view::ICON_HARD_DRIVES;
+            item.label = "Logs";
             item.enabled = true;
             break;
         default:
@@ -277,7 +297,7 @@ NavItem BaseViewModel::nav_item(int index) const {
 }
 
 void BaseViewModel::on_nav_click(int index) {
-    if (index < 0 || index >= 5) {
+    if (index < 0 || index >= 4) {
         return;
     }
     nav_action(index);
@@ -286,18 +306,15 @@ void BaseViewModel::on_nav_click(int index) {
 void BaseViewModel::nav_action(int index) {
     switch (index) {
         case 0:
-            request_quit();
-            break;
-        case 1:
             ppk2_toggle_connect();
             break;
-        case 2:
+        case 1:
             ppk2_open_power_overlay();
             break;
-        case 3:
+        case 2:
             ppk2_toggle_view_mode();
             break;
-        case 4:
+        case 3:
             ppk2_open_log_overlay();
             break;
         default:
@@ -326,6 +343,9 @@ namespace {
 
 constexpr std::size_t kPpk2LiveCap = 240000;
 constexpr std::size_t kPpk2LoadMaxPoints = 600000;
+// Live preview (not logging) drops point resolution to this rate; recording keeps the full
+// selected rate and the chart renderer samples it dynamically instead.
+constexpr double kPpk2PreviewMaxRateHz = 2000.0;
 
 bool ppk2_write_raw(model::SerialSession* session,
                     const uint8_t* data,
@@ -468,6 +488,10 @@ const std::vector<model::SerialPort>& BaseViewModel::ppk2_ports() const {
     return ppk2_ports_;
 }
 
+bool BaseViewModel::ppk2_ports_scanning() const {
+    return ppk2_ports_scan_inflight_;
+}
+
 int BaseViewModel::ppk2_port_index() const {
     return ppk2_port_index_;
 }
@@ -542,6 +566,9 @@ double BaseViewModel::ppk2_point_rate_hz() const {
     if (ppk2_viewing_log_ && ppk2_loaded_) {
         return ppk2_loaded_->point_rate_hz();
     }
+    if (ppk2_live_rate_hz_ > 0.0) {
+        return ppk2_live_rate_hz_;
+    }
     return static_cast<double>(ppk2_rate_hz());
 }
 
@@ -585,6 +612,10 @@ int BaseViewModel::ppk2_pan() const {
     return ppk2_pan_;
 }
 
+int BaseViewModel::ppk2_y_pan() const {
+    return ppk2_y_pan_;
+}
+
 uint8_t BaseViewModel::ppk2_logic_visible() const {
     return ppk2_logic_visible_;
 }
@@ -625,18 +656,50 @@ int BaseViewModel::ppk2_logic_row() const {
     return ppk2_logic_row_;
 }
 
-void BaseViewModel::ppk2_refresh_ports_impl() {
+void BaseViewModel::ppk2_request_ports_scan(bool autoconnect) {
+    if (autoconnect) {
+        ppk2_ports_autoconnect_ = true;
+    }
+    if (ppk2_ports_scan_inflight_) {
+        bump_ppk2();
+        return;
+    }
+    ppk2_ports_scan_inflight_ = true;
+    const uint32_t pgen = ++ppk2_ports_gen_;
+    bump_ppk2();
+    enqueue([this, pgen] {
+        auto ports = model::list_serial_ports();
+        post_ui([this, pgen, ports = std::move(ports)]() mutable {
+            ppk2_apply_ports(std::move(ports), pgen);
+        });
+    });
+}
+
+void BaseViewModel::ppk2_apply_ports(std::vector<model::SerialPort> ports, uint32_t gen) {
+    ppk2_ports_scan_inflight_ = false;
+    if (gen != ppk2_ports_gen_ || shutting_down_.load()) {
+        return;
+    }
     std::string wanted;
     if (ppk2_port_index_ >= 0 && ppk2_port_index_ < static_cast<int>(ppk2_ports_.size())) {
         wanted = ppk2_ports_[ppk2_port_index_].device;
     }
-    ppk2_ports_ = model::list_serial_ports();
-    ppk2_port_index_ = 0;
+    ppk2_ports_ = std::move(ports);
     int chosen = -1;
-    for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
-        if (!wanted.empty() && ppk2_ports_[i].device == wanted) {
-            chosen = i;
-            break;
+    if (!ppk2_last_good_device_.empty()) {
+        for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+            if (ppk2_ports_[i].device == ppk2_last_good_device_) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+    if (chosen < 0 && !wanted.empty()) {
+        for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+            if (ppk2_ports_[i].device == wanted) {
+                chosen = i;
+                break;
+            }
         }
     }
     if (chosen < 0) {
@@ -648,39 +711,68 @@ void BaseViewModel::ppk2_refresh_ports_impl() {
         }
     }
     ppk2_port_index_ = chosen < 0 ? 0 : chosen;
-}
-
-void BaseViewModel::ppk2_refresh_ports() {
-    ppk2_refresh_ports_impl();
-    bool has_ppk2 = false;
-    for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
-        if (ppk2_port_is_device(i)) {
-            has_ppk2 = true;
-            break;
-        }
-    }
-    if (ppk2_ports_.empty()) {
-        toast(i18n::tr("未发现串口设备", "No serial device found"), ToastTone::Warning, 1600);
-    }
-    else if (has_ppk2) {
-        toast(i18n::tr("已发现 Nordic PPK2", "Nordic PPK2 detected"), ToastTone::Success, 1600);
-    }
-    else {
-        toast(i18n::tr("已刷新串口列表", "Serial port list refreshed"), ToastTone::Default, 1400);
-    }
     if (ppk2_overlay_ == Ppk2Overlay::Ports && !ppk2_ports_.empty()) {
         ppk2_port_row_ = ppk2_port_index_;
+    }
+    if (ppk2_ports_toast_) {
+        ppk2_ports_toast_ = false;
+        bool has_ppk2 = false;
+        for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+            if (ppk2_port_is_device(i)) {
+                has_ppk2 = true;
+                break;
+            }
+        }
+        if (ppk2_ports_.empty()) {
+            toast(i18n::tr("未发现串口设备", "No serial device found"), ToastTone::Warning, 1600);
+        }
+        else if (has_ppk2) {
+            toast(i18n::tr("已发现 Nordic PPK2", "Nordic PPK2 detected"), ToastTone::Success, 1600);
+        }
+        else {
+            toast(i18n::tr("已刷新串口列表", "Serial port list refreshed"), ToastTone::Default,
+                  1400);
+        }
+    }
+    if (ppk2_ports_autoconnect_) {
+        ppk2_ports_autoconnect_ = false;
+        if (model_.current_page() == model::AppPage::Ppk2 &&
+            (ppk2_phase_ == Ppk2Phase::Disconnected || ppk2_phase_ == Ppk2Phase::Error) &&
+            !ppk2_viewing_log_) {
+            int target = -1;
+            if (ppk2_port_index_ >= 0 &&
+                ppk2_port_index_ < static_cast<int>(ppk2_ports_.size()) &&
+                model::is_ppk2_port(ppk2_ports_[ppk2_port_index_])) {
+                target = ppk2_port_index_;
+            }
+            else {
+                for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+                    if (model::is_ppk2_port(ppk2_ports_[i])) {
+                        target = i;
+                        break;
+                    }
+                }
+            }
+            if (target >= 0) {
+                ppk2_connect_index(target);
+            }
+        }
     }
     bump_ppk2();
 }
 
+void BaseViewModel::ppk2_refresh_ports() {
+    ppk2_ports_toast_ = true;
+    ppk2_request_ports_scan(false);
+}
+
 void BaseViewModel::ppk2_open_ports_picker() {
-    ppk2_refresh_ports_impl();
     ppk2_overlay_ = Ppk2Overlay::Ports;
     ppk2_port_row_ = ppk2_ports_.empty()
                          ? 0
                          : std::clamp(ppk2_port_index_, 0,
                                       static_cast<int>(ppk2_ports_.size()) - 1);
+    ppk2_request_ports_scan(false);
     bump_ppk2();
 }
 
@@ -694,6 +786,7 @@ void BaseViewModel::ppk2_open() {
     ppk2_chart_mode_ = false;
     ppk2_zoom_ = 0;
     ppk2_pan_ = 0;
+    ppk2_y_pan_ = 0;
     ppk2_logic_visible_ = 0xFF;
     ppk2_load_gen_++;
     ppk2_loading_log_ = false;
@@ -702,25 +795,11 @@ void BaseViewModel::ppk2_open() {
     ppk2_viewed_name_.clear();
     ppk2_draft_vdd_mv_ = ppk2_vdd_mv_;
     ppk2_draft_rate_index_ = ppk2_rate_index_;
-    ppk2_refresh_ports_impl();
+    const bool want_auto = ppk2_phase_ == Ppk2Phase::Disconnected ||
+                           ppk2_phase_ == Ppk2Phase::Error;
+    ppk2_request_ports_scan(want_auto);
     ppk2_request_storage_scan();
     start_ppk2_storage_timer();
-
-    if (ppk2_phase_ == Ppk2Phase::Disconnected || ppk2_phase_ == Ppk2Phase::Error) {
-        int auto_index = -1;
-        for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
-            if (model::is_ppk2_port(ppk2_ports_[i])) {
-                auto_index = i;
-                break;
-            }
-        }
-        if (auto_index >= 0) {
-            ppk2_connect_index(auto_index);
-        }
-        else {
-            ppk2_request_storage_scan();
-        }
-    }
     bump_ppk2();
     bump_nav();
 }
@@ -755,6 +834,8 @@ void BaseViewModel::ppk2_connect_index(int index) {
     ppk2_live_points_.clear();
     ppk2_live_stats_ = model::Ppk2Stats{};
     ppk2_live_sum_ua_ = 0.0;
+    ppk2_live_valid_dt_ = 0.0;
+    ppk2_live_rate_hz_ = 0.0;
     ppk2_live_ua_ = 0.0;
     ppk2_live_logic_ = 0;
     ppk2_dropped_ = 0;
@@ -766,6 +847,14 @@ void BaseViewModel::ppk2_connect_index(int index) {
     cmd.vdd_mv = ppk2_vdd_mv_;
     cmd.rate_index = ppk2_rate_index_;
     cmd.device = device;
+    for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+        if (i == index) {
+            continue;
+        }
+        if (model::is_ppk2_port(ppk2_ports_[i])) {
+            cmd.alternates.push_back(ppk2_ports_[i].device);
+        }
+    }
     ppk2_push(std::move(cmd));
     bump_ppk2();
     bump_nav();
@@ -893,6 +982,8 @@ void BaseViewModel::ppk2_clear_live() {
     ppk2_live_points_.clear();
     ppk2_live_stats_ = model::Ppk2Stats{};
     ppk2_live_sum_ua_ = 0.0;
+    ppk2_live_valid_dt_ = 0.0;
+    ppk2_live_rate_hz_ = 0.0;
     ppk2_live_ua_ = 0.0;
     ppk2_live_logic_ = 0;
     ppk2_dropped_ = 0;
@@ -917,6 +1008,8 @@ void BaseViewModel::ppk2_reset_device() {
     ppk2_live_points_.clear();
     ppk2_live_stats_ = model::Ppk2Stats{};
     ppk2_live_sum_ua_ = 0.0;
+    ppk2_live_valid_dt_ = 0.0;
+    ppk2_live_rate_hz_ = 0.0;
     ppk2_live_ua_ = 0.0;
     ppk2_live_logic_ = 0;
     ppk2_dropped_ = 0;
@@ -938,6 +1031,14 @@ void BaseViewModel::ppk2_reset_device() {
     cmd.vdd_mv = ppk2_vdd_mv_;
     cmd.rate_index = ppk2_rate_index_;
     cmd.device = device;
+    for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+        if (i == ppk2_port_index_) {
+            continue;
+        }
+        if (model::is_ppk2_port(ppk2_ports_[i])) {
+            cmd.alternates.push_back(ppk2_ports_[i].device);
+        }
+    }
     ppk2_push(std::move(cmd));
     bump_ppk2();
     bump_nav();
@@ -1019,6 +1120,8 @@ void BaseViewModel::ppk2_cycle_rate(int delta) {
     ppk2_live_points_.clear();
     ppk2_live_stats_ = model::Ppk2Stats{};
     ppk2_live_sum_ua_ = 0.0;
+    ppk2_live_valid_dt_ = 0.0;
+    ppk2_live_rate_hz_ = 0.0;
     ppk2_live_ua_ = 0.0;
     ppk2_live_logic_ = 0;
     ppk2_dropped_ = 0;
@@ -1091,6 +1194,8 @@ void BaseViewModel::ppk2_apply_power_drafts() {
         ppk2_live_points_.clear();
         ppk2_live_stats_ = model::Ppk2Stats{};
         ppk2_live_sum_ua_ = 0.0;
+        ppk2_live_valid_dt_ = 0.0;
+        ppk2_live_rate_hz_ = 0.0;
         ppk2_live_ua_ = 0.0;
         ppk2_live_logic_ = 0;
         ppk2_dropped_ = 0;
@@ -1124,6 +1229,7 @@ void BaseViewModel::ppk2_chart_zoom(int delta) {
     ppk2_zoom_ = next;
     if (next == 0) {
         ppk2_pan_ = 0;
+        ppk2_y_pan_ = 0;
     }
     else if (!ppk2_viewing_log_) {
         ppk2_pan_ = 1000;
@@ -1143,12 +1249,25 @@ void BaseViewModel::ppk2_chart_pan(int delta) {
     bump_ppk2();
 }
 
+void BaseViewModel::ppk2_chart_y_scroll(int delta) {
+    if (delta == 0) {
+        return;
+    }
+    const int next = std::clamp(ppk2_y_pan_ + delta * 20, -80, 80);
+    if (next == ppk2_y_pan_) {
+        return;
+    }
+    ppk2_y_pan_ = next;
+    bump_ppk2();
+}
+
 void BaseViewModel::ppk2_chart_fit() {
-    if (ppk2_zoom_ == 0 && ppk2_pan_ == 0) {
+    if (ppk2_zoom_ == 0 && ppk2_pan_ == 0 && ppk2_y_pan_ == 0) {
         return;
     }
     ppk2_zoom_ = 0;
     ppk2_pan_ = 0;
+    ppk2_y_pan_ = 0;
     bump_ppk2();
 }
 
@@ -1273,6 +1392,7 @@ void BaseViewModel::ppk2_apply_loaded(uint32_t load_gen,
     ppk2_chart_mode_ = true;
     ppk2_zoom_ = 0;
     ppk2_pan_ = 0;
+    ppk2_y_pan_ = 0;
     ppk2_overlay_ = Ppk2Overlay::None;
     toast(std::string(i18n::tr("已载入日志 ", "Loaded log ")) + name, ToastTone::Success, 1800);
     bump_ppk2();
@@ -1322,11 +1442,7 @@ bool BaseViewModel::handle_ppk2_overlay_key(uint32_t key) {
                 return true;
             }
             if (key == 'r' || key == 'R' || key == '5') {
-                ppk2_refresh_ports_impl();
-                if (!ppk2_ports_.empty()) {
-                    ppk2_port_row_ = std::clamp(ppk2_port_index_, 0, count - 1);
-                }
-                bump_ppk2();
+                ppk2_request_ports_scan(false);
                 return true;
             }
             if (key == LV_KEY_ENTER) {
@@ -1501,6 +1617,20 @@ bool BaseViewModel::handle_ppk2_page_key(uint32_t key) {
         }
         return true;
     }
+    if (key == 'w' || key == 'W') {
+        if (ppk2_chart_mode_) {
+            ppk2_chart_y_scroll(1);
+            return true;
+        }
+        return false;
+    }
+    if (key == 's' || key == 'S') {
+        if (ppk2_chart_mode_) {
+            ppk2_chart_y_scroll(-1);
+            return true;
+        }
+        return false;
+    }
     if (key == LV_KEY_ENTER) {
         ppk2_toggle_stream();
         return true;
@@ -1536,14 +1666,18 @@ bool BaseViewModel::handle_ppk2_page_key(uint32_t key) {
 void BaseViewModel::ppk2_post_connection(uint32_t gen,
                                          bool ok,
                                          const std::string& error,
-                                         const std::string& hw) {
-    post_ui([this, gen, ok, error, hw] { ppk2_apply_connection(gen, ok, error, hw); });
+                                         const std::string& hw,
+                                         const std::string& device) {
+    post_ui([this, gen, ok, error, hw, device] {
+        ppk2_apply_connection(gen, ok, error, hw, device);
+    });
 }
 
 void BaseViewModel::ppk2_apply_connection(uint32_t gen,
                                          bool ok,
                                          const std::string& error,
-                                         const std::string& hw) {
+                                         const std::string& hw,
+                                         const std::string& device) {
     if (gen != ppk2_conn_gen_ || shutting_down_.load()) {
         return;
     }
@@ -1553,6 +1687,15 @@ void BaseViewModel::ppk2_apply_connection(uint32_t gen,
         ppk2_output_on_ = false;
         ppk2_error_.clear();
         ppk2_hw_ = hw;
+        if (!device.empty()) {
+            ppk2_last_good_device_ = device;
+            for (int i = 0; i < static_cast<int>(ppk2_ports_.size()); ++i) {
+                if (ppk2_ports_[i].device == device) {
+                    ppk2_port_index_ = i;
+                    break;
+                }
+            }
+        }
         toast(i18n::tr("已连接 PPK2", "PPK2 connected"), ToastTone::Success, 1500);
     }
     else {
@@ -1644,6 +1787,13 @@ void BaseViewModel::ppk2_apply_log(uint32_t gen,
         }
         ppk2_request_storage_scan();
     }
+    if (active || !path.empty() || samples > 0) {
+        // Preview and recording carry different point resolutions; restart the chart buffer
+        // and drop in-flight batches so every chart segment shares one time base. Failed
+        // StartLog requests (no path, no samples) leave the preview stream untouched.
+        ppk2_epoch_.fetch_add(1);
+        ppk2_live_points_.clear();
+    }
     bump_ppk2();
 }
 
@@ -1654,7 +1804,9 @@ void BaseViewModel::ppk2_apply_batch(const Ppk2UiBatch& batch) {
     if (batch.epoch != ppk2_epoch_.load()) {
         return;
     }
-    const double rate = static_cast<double>(std::max(1, ppk2_rate_hz()));
+    const double fallback_rate = static_cast<double>(std::max(1, ppk2_rate_hz()));
+    const double rate = batch.rate_hz > 0.0 ? batch.rate_hz : fallback_rate;
+    double batch_charge_ua = 0.0;
     for (const auto& point : batch.points) {
         ppk2_live_points_.push_back(point);
         ppk2_live_stats_.samples++;
@@ -1669,20 +1821,21 @@ void BaseViewModel::ppk2_apply_batch(const Ppk2UiBatch& batch) {
                 ppk2_live_stats_.max_ua = std::max(ppk2_live_stats_.max_ua, current_ua);
             }
             ppk2_live_stats_.valid_samples++;
-            ppk2_live_sum_ua_ += current_ua;
+            ppk2_live_sum_ua_ += current_ua / rate;
+            ppk2_live_valid_dt_ += 1.0 / rate;
+            batch_charge_ua += current_ua;
             ppk2_live_stats_.has_data = true;
         }
     }
     while (ppk2_live_points_.size() > kPpk2LiveCap) {
         ppk2_live_points_.pop_front();
     }
-    if (ppk2_live_stats_.valid_samples > 0) {
-        ppk2_live_stats_.avg_ua = ppk2_live_sum_ua_ / ppk2_live_stats_.valid_samples;
+    if (ppk2_live_valid_dt_ > 0.0) {
+        ppk2_live_stats_.avg_ua = ppk2_live_sum_ua_ / ppk2_live_valid_dt_;
     }
-    ppk2_live_stats_.duration_s = static_cast<double>(ppk2_live_stats_.samples) / rate;
-    if (ppk2_live_stats_.valid_samples > 0) {
-        ppk2_live_stats_.charge_uah = ppk2_live_sum_ua_ / rate / 3600.0;
-    }
+    ppk2_live_stats_.duration_s += static_cast<double>(batch.points.size()) / rate;
+    ppk2_live_stats_.charge_uah += batch_charge_ua / rate / 3600.0;
+    ppk2_live_rate_hz_ = rate;
     ppk2_live_ua_ = batch.live_ua;
     ppk2_live_logic_ = batch.logic;
     ppk2_dropped_ += batch.dropped_delta;
@@ -1690,7 +1843,15 @@ void BaseViewModel::ppk2_apply_batch(const Ppk2UiBatch& batch) {
         ppk2_log_samples_ = batch.log_samples;
     }
     if (!ppk2_viewing_log_) {
-        bump_ppk2();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - ppk2_last_batch_bump_ >= std::chrono::milliseconds(100)) {
+            ppk2_last_batch_bump_ = now;
+            ppk2_batch_bump_pending_ = false;
+            bump_ppk2();
+        }
+        else {
+            ppk2_batch_bump_pending_ = true;
+        }
     }
 }
 
@@ -1774,7 +1935,11 @@ void BaseViewModel::ppk2_worker_reset_stream_state(bool new_stream) {
     ppk2_w_gap_open_ = false;
     ppk2_w_batch_.clear();
     ppk2_w_last_dropped_ = 0;
+    ppk2_w_hw_rate_ = 0.0;
+    ppk2_w_rate_words_ = 0;
+    ppk2_w_bucket_accum_ = 0.0;
     ppk2_w_last_flush_ = std::chrono::steady_clock::now();
+    ppk2_w_rate_window_start_ = ppk2_w_last_flush_;
 }
 
 std::string BaseViewModel::ppk2_worker_open_and_handshake(const std::string& device,
@@ -1790,40 +1955,97 @@ std::string BaseViewModel::ppk2_worker_open_and_handshake(const std::string& dev
     }
     session->discard_input();
 
-    const uint8_t get_metadata[1] = {0x19};
-    if (!ppk2_write_raw(session.get(), get_metadata, sizeof(get_metadata), error)) {
-        return std::string(i18n::tr("发送设备信息请求失败：", "Metadata request failed: ")) +
-               error;
-    }
-
-    std::string text;
-    char buffer[256];
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(1400);
-    while (!ppk2_stop_.load() && std::chrono::steady_clock::now() < deadline) {
-        std::string read_error;
-        const ssize_t n = session->read_some(buffer, sizeof(buffer), 25, read_error);
-        if (n > 0) {
-            text.append(buffer, static_cast<std::size_t>(n));
-            if (text.find("END") != std::string::npos ||
-                text.find("end") != std::string::npos || text.size() > 8192) {
+    // A PPK2 left measuring (e.g. after the app was killed mid-session) keeps streaming
+    // samples and never answers the metadata request, so stop it and drain the stream first.
+    // The device keeps streaming for over a second after the stop command, so wait for
+    // sustained silence instead of a fixed short window.
+    auto stop_and_drain = [&]() {
+        const uint8_t stop[1] = {0x07};
+        std::string ignored;
+        ppk2_write_raw(session.get(), stop, sizeof(stop), ignored);
+        char scratch[256];
+        const auto drain_deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+        auto quiet_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+        while (std::chrono::steady_clock::now() < drain_deadline) {
+            std::string read_error;
+            const ssize_t n = session->read_some(scratch, sizeof(scratch), 20, read_error);
+            if (n > 0) {
+                quiet_deadline =
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+            }
+            else if (n < 0 || std::chrono::steady_clock::now() >= quiet_deadline) {
                 break;
             }
         }
-        else if (n < 0) {
-            return std::string(i18n::tr("读取设备信息失败：", "Read metadata failed: ")) +
-                   (read_error.empty() ? std::string(i18n::tr("设备已断开", "Device disconnected"))
-                                       : read_error);
+    };
+
+    model::Ppk2Metadata meta;
+    bool cancelled = false;
+    auto read_metadata = [&]() -> bool {
+        error.clear();
+        const uint8_t get_metadata[1] = {0x19};
+        std::string write_error;
+        if (!ppk2_write_raw(session.get(), get_metadata, sizeof(get_metadata), write_error)) {
+            error = std::string(i18n::tr("发送设备信息请求失败：", "Metadata request failed: ")) +
+                    write_error;
+            return false;
         }
+        std::string text;
+        char buffer[256];
+        const auto started = std::chrono::steady_clock::now();
+        const auto hard_deadline = started + std::chrono::milliseconds(3500);
+        auto deadline = started + std::chrono::milliseconds(1500);
+        while (!ppk2_stop_.load() && std::chrono::steady_clock::now() < deadline) {
+            std::string read_error;
+            const ssize_t n = session->read_some(buffer, sizeof(buffer), 25, read_error);
+            if (n > 0) {
+                const std::size_t before = text.size();
+                for (ssize_t i = 0; i < n; ++i) {
+                    const unsigned char c = static_cast<unsigned char>(buffer[i]);
+                    if (c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c < 0x7F)) {
+                        text.push_back(static_cast<char>(c));
+                    }
+                }
+                if (text.size() != before) {
+                    const auto extended =
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+                    deadline = extended < hard_deadline ? extended : hard_deadline;
+                }
+                if (text.find("END") != std::string::npos || text.size() > 8192) {
+                    break;
+                }
+            }
+            else if (n < 0) {
+                error = std::string(i18n::tr("读取设备信息失败：", "Read metadata failed: ")) +
+                        (read_error.empty()
+                             ? std::string(i18n::tr("设备已断开", "Device disconnected"))
+                             : read_error);
+                return false;
+            }
+        }
+        if (ppk2_stop_.load()) {
+            cancelled = true;
+            return false;
+        }
+        if (text.empty()) {
+            error = i18n::tr("PPK2 无响应（未收到设备信息）", "PPK2 did not respond (no metadata)");
+            return false;
+        }
+        return model::parse_ppk2_metadata(text, meta, error);
+    };
+
+    stop_and_drain();
+    bool metadata_ok = read_metadata();
+    if (!metadata_ok && !cancelled) {
+        // Retry once in case trailing stream data raced with the first request.
+        stop_and_drain();
+        metadata_ok = read_metadata();
     }
-    if (ppk2_stop_.load()) {
+    if (cancelled) {
         return "已取消";
     }
-    if (text.empty()) {
-        return i18n::tr("PPK2 无响应（未收到设备信息）", "PPK2 did not respond (no metadata)");
-    }
-    model::Ppk2Metadata meta;
-    if (!model::parse_ppk2_metadata(text, meta, error)) {
+    if (!metadata_ok) {
         return error;
     }
     session->discard_input();
@@ -1862,8 +2084,6 @@ std::string BaseViewModel::ppk2_worker_open_and_handshake(const std::string& dev
     ppk2_w_output_ = false;
     ppk2_w_vdd_mv_ = clamped_vdd;
     ppk2_w_rate_index_ = clamped_rate;
-    ppk2_w_factor_ = std::max(
-        1, static_cast<int>(model::kPpk2HwSampleRate / ppk2_rate_hz_for_index(clamped_rate)));
     ppk2_decoder_.set_modifiers(meta.modifiers);
     ppk2_decoder_.set_vdd_mv(clamped_vdd);
     ppk2_worker_reset_stream_state(true);
@@ -1878,6 +2098,7 @@ void BaseViewModel::ppk2_worker_emit_point(const model::Ppk2Point& point) {
     }
     std::string error;
     if (!ppk2_writer_.write(&point, 1, error)) {
+        ppk2_worker_flush_batch();
         const std::string path = ppk2_writer_.path();
         const uint64_t samples = ppk2_writer_.samples();
         std::string ignored;
@@ -1889,7 +2110,29 @@ void BaseViewModel::ppk2_worker_emit_point(const model::Ppk2Point& point) {
 }
 
 void BaseViewModel::ppk2_worker_process_samples(const std::vector<model::Ppk2Sample>& samples) {
-    const int factor = std::max(1, ppk2_w_factor_);
+    const auto now = std::chrono::steady_clock::now();
+    ppk2_w_rate_words_ += samples.size();
+    const double window_s =
+        std::chrono::duration<double>(now - ppk2_w_rate_window_start_).count();
+    if (window_s >= 0.12) {
+        const double instant = static_cast<double>(ppk2_w_rate_words_) / window_s;
+        ppk2_w_hw_rate_ =
+            ppk2_w_hw_rate_ <= 0.0 ? instant : ppk2_w_hw_rate_ * 0.7 + instant * 0.3;
+        ppk2_w_rate_words_ = 0;
+        ppk2_w_rate_window_start_ = now;
+    }
+    // The USB path may deliver fewer words than the nominal 100 kHz hardware stream (a
+    // full-speed PPK2 behind a hub gets ~27k words/s), so derive the averaging bucket from
+    // the measured arrival rate; otherwise displayed time and charge run slow.
+    const double target_rate =
+        static_cast<double>(std::max(1, ppk2_rate_hz_for_index(ppk2_w_rate_index_)));
+    const double emit_rate =
+        ppk2_writer_.active() ? target_rate : std::min(target_rate, kPpk2PreviewMaxRateHz);
+    const double nominal_factor = static_cast<double>(model::kPpk2HwSampleRate) / emit_rate;
+    const double bucket_target =
+        ppk2_w_hw_rate_ > 0.0
+            ? std::clamp(ppk2_w_hw_rate_ / emit_rate, 1.0, nominal_factor)
+            : nominal_factor;
     for (const auto& sample : samples) {
         ppk2_w_live_logic_ = sample.logic;
         if (!sample.valid) {
@@ -1902,6 +2145,7 @@ void BaseViewModel::ppk2_worker_process_samples(const std::vector<model::Ppk2Sam
                 ppk2_w_bucket_sum_ = 0.0;
                 ppk2_w_bucket_valid_ = 0;
                 ppk2_w_bucket_logic_ = 0;
+                ppk2_w_bucket_accum_ = 0.0;
             }
             if (!ppk2_w_gap_open_) {
                 ppk2_worker_emit_point({model::kPpk2InvalidSample, ppk2_w_live_logic_});
@@ -1917,7 +2161,8 @@ void BaseViewModel::ppk2_worker_process_samples(const std::vector<model::Ppk2Sam
         if (ppk2_w_bucket_valid_ > 0) {
             ppk2_w_live_ua_ = ppk2_w_bucket_sum_ / ppk2_w_bucket_valid_;
         }
-        if (ppk2_w_bucket_count_ >= factor) {
+        ppk2_w_bucket_accum_ += 1.0 / bucket_target;
+        if (ppk2_w_bucket_accum_ >= 1.0) {
             const float avg =
                 ppk2_w_bucket_valid_ > 0
                     ? static_cast<float>(ppk2_w_bucket_sum_ / ppk2_w_bucket_valid_)
@@ -1928,12 +2173,18 @@ void BaseViewModel::ppk2_worker_process_samples(const std::vector<model::Ppk2Sam
             ppk2_w_bucket_sum_ = 0.0;
             ppk2_w_bucket_valid_ = 0;
             ppk2_w_bucket_logic_ = 0;
+            ppk2_w_bucket_accum_ -= 1.0;
         }
     }
 }
 
 void BaseViewModel::ppk2_worker_flush_batch() {
     if (ppk2_w_batch_.empty()) {
+        return;
+    }
+    ppk2_w_last_flush_ = std::chrono::steady_clock::now();
+    if (ppk2_ui_batches_.load() >= 8) {
+        ppk2_w_batch_.clear();
         return;
     }
     auto batch = std::make_shared<Ppk2UiBatch>();
@@ -1947,9 +2198,17 @@ void BaseViewModel::ppk2_worker_flush_batch() {
     batch->dropped_delta =
         dropped_now >= ppk2_w_last_dropped_ ? dropped_now - ppk2_w_last_dropped_ : 0;
     ppk2_w_last_dropped_ = dropped_now;
+    const double target_rate =
+        static_cast<double>(std::max(1, ppk2_rate_hz_for_index(ppk2_w_rate_index_)));
+    const double emit_rate =
+        ppk2_writer_.active() ? target_rate : std::min(target_rate, kPpk2PreviewMaxRateHz);
+    batch->rate_hz = ppk2_w_hw_rate_ > 0.0 ? std::min(emit_rate, ppk2_w_hw_rate_) : emit_rate;
     batch->log_samples = ppk2_writer_.samples();
-    post_ui([this, batch] { ppk2_apply_batch(*batch); });
-    ppk2_w_last_flush_ = std::chrono::steady_clock::now();
+    ppk2_ui_batches_.fetch_add(1);
+    post_ui([this, batch] {
+        ppk2_ui_batches_.fetch_sub(1);
+        ppk2_apply_batch(*batch);
+    });
 }
 
 void BaseViewModel::ppk2_worker_stream_step() {
@@ -2007,6 +2266,7 @@ void BaseViewModel::ppk2_worker_stream_step() {
 void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
     using Type = Ppk2Command::Type;
     if (command.type == Type::Connect) {
+        ppk2_worker_flush_batch();
         if (ppk2_writer_.active()) {
             std::string ignored;
             ppk2_writer_.close(ignored);
@@ -2014,23 +2274,56 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
         ppk2_worker_close_session(true);
         ppk2_w_gen_ = 0;
         ppk2_w_log_req_ = 0;
-        const std::string error = ppk2_worker_open_and_handshake(
-            command.device, command.gen, command.value, command.vdd_mv, command.rate_index);
+        std::vector<std::string> candidates;
+        auto add_candidate = [&candidates](const std::string& dev) {
+            if (dev.empty()) {
+                return;
+            }
+            for (const auto& existing : candidates) {
+                if (existing == dev) {
+                    return;
+                }
+            }
+            candidates.push_back(dev);
+        };
+        add_candidate(command.device);
+        for (const auto& alt : command.alternates) {
+            add_candidate(alt);
+        }
+        std::string error;
+        std::string used_device;
+        for (const auto& candidate : candidates) {
+            if (ppk2_stop_.load()) {
+                return;
+            }
+            error = ppk2_worker_open_and_handshake(candidate, command.gen, command.value,
+                                                   command.vdd_mv, command.rate_index);
+            if (error.empty()) {
+                used_device = candidate;
+                break;
+            }
+            if (error == "已取消") {
+                break;
+            }
+        }
         if (ppk2_stop_.load()) {
             return;
         }
-        if (error.empty()) {
-            ppk2_post_connection(command.gen, true, {}, ppk2_meta_.hw);
+        if (!used_device.empty()) {
+            ppk2_post_connection(command.gen, true, {}, ppk2_meta_.hw, used_device);
             ppk2_post_state(command.gen);
         }
         else {
-            ppk2_post_connection(command.gen, false, error);
+            ppk2_post_connection(command.gen, false,
+                                 error.empty() ? std::string(i18n::tr("未选择串口设备", "No serial port selected"))
+                                               : error);
         }
         return;
     }
 
     auto handle_write_failure = [&](const std::string& error) {
         if (ppk2_writer_.active()) {
+            ppk2_worker_flush_batch();
             std::string close_error;
             ppk2_writer_.close(close_error);
             ppk2_post_log(command.gen, ppk2_w_log_req_, false, ppk2_writer_.path(),
@@ -2078,8 +2371,6 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
         case Type::SetRate: {
             const int idx = ppk2_clamp_rate_index(command.value);
             ppk2_w_rate_index_ = idx;
-            ppk2_w_factor_ = std::max(
-                1, static_cast<int>(model::kPpk2HwSampleRate / ppk2_rate_hz_for_index(idx)));
             ppk2_worker_reset_stream_state();
             ppk2_post_state(command.gen);
             break;
@@ -2120,9 +2411,6 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
                         break;
                     }
                 }
-                ppk2_w_factor_ = std::max(
-                    1, static_cast<int>(model::kPpk2HwSampleRate /
-                                        ppk2_rate_hz_for_index(ppk2_w_rate_index_)));
                 ppk2_worker_reset_stream_state();
                 if (was_streaming) {
                     const uint8_t start[1] = {0x06};
@@ -2170,6 +2458,7 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
             break;
         }
         case Type::Reset: {
+            ppk2_worker_flush_batch();
             if (ppk2_writer_.active()) {
                 std::string ignored;
                 ppk2_writer_.close(ignored);
@@ -2194,11 +2483,28 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
             ppk2_w_streaming_ = false;
             ppk2_w_output_ = false;
 
+            std::vector<std::string> candidates;
+            auto add_candidate = [&candidates](const std::string& dev) {
+                if (dev.empty()) {
+                    return;
+                }
+                for (const auto& existing : candidates) {
+                    if (existing == dev) {
+                        return;
+                    }
+                }
+                candidates.push_back(dev);
+            };
+            add_candidate(command.device);
+            for (const auto& alt : command.alternates) {
+                add_candidate(alt);
+            }
             std::string last_error;
-            bool reconnected = false;
+            std::string used_device;
             const auto deadline =
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(3200);
-            while (!ppk2_stop_.load() && std::chrono::steady_clock::now() < deadline) {
+            while (!ppk2_stop_.load() && std::chrono::steady_clock::now() < deadline &&
+                   used_device.empty()) {
                 const auto slice_end =
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
                 while (!ppk2_stop_.load() &&
@@ -2208,19 +2514,30 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
                 if (ppk2_stop_.load()) {
                     return;
                 }
-                last_error = ppk2_worker_open_and_handshake(
-                    command.device, command.gen, command.value, command.vdd_mv,
-                    command.rate_index);
-                if (last_error.empty()) {
-                    reconnected = true;
-                    break;
+                for (const auto& candidate : candidates) {
+                    if (ppk2_stop_.load()) {
+                        return;
+                    }
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        break;
+                    }
+                    last_error = ppk2_worker_open_and_handshake(
+                        candidate, command.gen, command.value, command.vdd_mv,
+                        command.rate_index);
+                    if (last_error.empty()) {
+                        used_device = candidate;
+                        break;
+                    }
+                    if (last_error == "已取消") {
+                        break;
+                    }
                 }
             }
             if (ppk2_stop_.load()) {
                 return;
             }
-            if (reconnected) {
-                ppk2_post_connection(command.gen, true, {}, ppk2_meta_.hw);
+            if (!used_device.empty()) {
+                ppk2_post_connection(command.gen, true, {}, ppk2_meta_.hw, used_device);
                 ppk2_post_state(command.gen);
             }
             else {
@@ -2233,6 +2550,7 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
             break;
         }
         case Type::Disconnect: {
+            ppk2_worker_flush_batch();
             if (ppk2_writer_.active()) {
                 std::string ignored;
                 ppk2_writer_.close(ignored);
@@ -2255,13 +2573,22 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
                               i18n::tr("已在记录中", "Already logging"));
                 break;
             }
+            // Each batch carries one rate_hz; flush pending points before the emit rate
+            // switches between preview resolution and full recording resolution.
+            ppk2_worker_flush_batch();
             const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::system_clock::now().time_since_epoch())
                                     .count();
+            int log_rate = ppk2_rate_hz_for_index(ppk2_w_rate_index_);
+            if (ppk2_w_hw_rate_ > 0.0) {
+                const double effective =
+                    std::min(static_cast<double>(log_rate), ppk2_w_hw_rate_);
+                log_rate = std::clamp(static_cast<int>(std::lround(effective)), 1, log_rate);
+            }
             std::string path;
             std::string error;
             const bool ok = ppk2_writer_.open(
-                command.log_dir, ppk2_rate_hz_for_index(ppk2_w_rate_index_), ppk2_w_vdd_mv_,
+                command.log_dir, log_rate, ppk2_w_vdd_mv_,
                 ppk2_w_smu_ ? 2 : 1, static_cast<int64_t>(now_ms), path, error);
             if (ok) {
                 ppk2_post_log(command.gen, command.req, true, path, 0, {});
@@ -2275,6 +2602,7 @@ void BaseViewModel::ppk2_worker_handle_command(const Ppk2Command& command) {
         }
         case Type::StopLog: {
             if (ppk2_writer_.active()) {
+                ppk2_worker_flush_batch();
                 std::string error;
                 ppk2_writer_.close(error);
                 ppk2_post_log(command.gen, command.req, false, ppk2_writer_.path(),

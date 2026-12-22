@@ -24,12 +24,12 @@ constexpr double kAdcMultiplier = 1.8 / 163840.0;
 constexpr int kMaxCounter = 63;
 
 std::string trim(std::string text) {
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' ||
-                             text.back() == '\n')) {
+    auto is_pad = [](unsigned char c) { return c <= 0x20 || c == 0x7F; };
+    while (!text.empty() && is_pad(static_cast<unsigned char>(text.back()))) {
         text.pop_back();
     }
     std::size_t start = 0;
-    while (start < text.size() && (text[start] == ' ' || text[start] == '\t')) {
+    while (start < text.size() && is_pad(static_cast<unsigned char>(text[start]))) {
         ++start;
     }
     return text.substr(start);
@@ -46,13 +46,17 @@ bool parse_double(const std::string& text, double& out) {
     if (text.empty()) {
         return false;
     }
-    const std::string lowered = lower(text);
-    if (lowered == "null" || lowered == "-nan" || lowered == "nan") {
-        return false;
-    }
     char* end = nullptr;
     const double value = std::strtod(text.c_str(), &end);
-    if (end == text.c_str() || *end != '\0' || !std::isfinite(value)) {
+    if (end == text.c_str() || !std::isfinite(value)) {
+        return false;
+    }
+    while (*end != '\0') {
+        const unsigned char c = static_cast<unsigned char>(*end);
+        if (c == ' ' || c == '\t' || std::isalpha(c)) {
+            ++end;
+            continue;
+        }
         return false;
     }
     out = value;
@@ -97,7 +101,12 @@ bool parse_ppk2_metadata(const std::string& text, Ppk2Metadata& out, std::string
     error.clear();
 
     std::string body = text;
-    const auto end_pos = body.find("END");
+    std::size_t end_pos = body.find("END");
+    const auto end_lower = body.find("end");
+    if (end_pos == std::string::npos ||
+        (end_lower != std::string::npos && end_lower < end_pos)) {
+        end_pos = end_lower;
+    }
     if (end_pos != std::string::npos) {
         body = body.substr(0, end_pos);
     }

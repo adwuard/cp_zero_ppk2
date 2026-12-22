@@ -22,7 +22,7 @@ logic inputs, and logging to the app space on the system disk.
   sparkline/chart rendering.
 - **Simple & Chart modes**: Simple shows the live hero readout, sparkline and 4 stat tiles
   (average, peak, charge, time); Chart shows the full history buffer with zoom (`↑`/`↓`),
-  pan (`←`/`→`) and fit-to-screen (`F`).
+  pan (`←`/`→`), Y-axis scroll (`W`/`S`) and fit-to-screen (`F`).
 - **Power controls** (`6`): SMU/Ampere mode, VDD output enable, 0.8–5.0 V regulator setpoint
   and sampling rate (100 kHz, 10 kHz, 1 kHz, 100 Hz, 10 Hz).
 - **Logging**: uses the app space on the system disk (`~/PPK2_Logs`, created automatically),
@@ -39,6 +39,7 @@ logic inputs, and logging to the app space on the system disk.
 | `ENTER` | Run / pause sampling (or open live view while reading a log) |
 | `←` / `→` | Pan the chart |
 | `↑` / `↓` | Zoom the chart (chart mode) / cycle sampling rate (simple mode) |
+| `W` / `S` | Scroll the chart Y axis up / down (chart mode) |
 | `DEL` / `Backspace` | Clear live samples |
 | `F` | Fit chart |
 | `R` | Reset PPK2 device (re-handshake) |

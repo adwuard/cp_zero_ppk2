@@ -646,7 +646,7 @@ bool Ppk2LogWriter::open(const std::string& log_dir,
     fd_ = fd;
     path_ = path;
     out_path = path;
-    buffer_.assign(8192, 0);
+    buffer_.assign(32768, 0);
     buffered_ = 0;
     samples_ = 0;
     return true;

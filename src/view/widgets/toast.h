@@ -68,6 +68,7 @@ private:
     void show_current_message(uint32_t duration_ms, bool persistent);
     void update_label_text();
     void update_size();
+    void apply_theme_colors();
     void apply_theme();
     static void hide_timer_cb(lv_timer_t* timer);
     static void theme_observer_cb(lv_observer_t* observer, lv_subject_t* subject);

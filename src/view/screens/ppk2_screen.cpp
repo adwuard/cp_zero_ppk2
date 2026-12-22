@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,23 @@ uint32_t mix_rgb(uint32_t a, uint32_t b, double t) {
         return static_cast<uint32_t>(std::lround(ca + (cb - ca) * k));
     };
     return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
+
+uint32_t mix_hash(uint32_t hash, uint32_t value) {
+    hash ^= value;
+    return hash * 16777619U;
+}
+
+uint32_t hash_float(uint32_t hash, float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return mix_hash(hash, bits);
+}
+
+uint32_t hash_size(uint32_t hash, std::size_t value) {
+    const uint64_t wide = static_cast<uint64_t>(value);
+    return mix_hash(mix_hash(hash, static_cast<uint32_t>(wide & 0xFFFFFFFFULL)),
+                    static_cast<uint32_t>((wide >> 32) & 0xFFFFFFFFULL));
 }
 
 void put_pixel(std::vector<uint32_t>& buf, int w, int h, int x, int y, uint32_t rgb) {
@@ -292,6 +310,11 @@ void compute_chart_window(std::size_t total,
     end = std::min(total, start + window);
 }
 
+// Max points visited per pixel column when the chart window is denser than the plot width.
+// Keeps a chart redraw bounded (~10k point reads) regardless of buffer size (240k live /
+// 600k loaded log points); sparse columns are drawn exactly.
+constexpr std::size_t kChartColSampleBudget = 32;
+
 } // namespace
 
 Ppk2Screen::Ppk2Screen(viewmodel::BaseViewModel& view_model, app::AssetManager& assets)
@@ -318,7 +341,7 @@ void Ppk2Screen::build_content(lv_obj_t* content) {
     lv_obj_set_style_bg_opa(status_dot_, LV_OPA_COVER, 0);
 
     status_label_ = ui::label(content, small_bold_font_, "");
-    lv_label_set_long_mode(status_label_, LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(status_label_, LV_LABEL_LONG_CLIP);
     lv_obj_set_size(status_label_, 134, 14);
     lv_obj_set_pos(status_label_, 16, 2);
 
@@ -430,7 +453,7 @@ void Ppk2Screen::build_content(lv_obj_t* content) {
     empty_icon_ = ui::label(empty_box_, icon_font_, ICON_PLUG);
     lv_obj_align(empty_icon_, LV_ALIGN_TOP_MID, 0, 9);
     empty_title_ = ui::label(empty_box_, title_font_, "");
-    lv_label_set_long_mode(empty_title_, LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(empty_title_, LV_LABEL_LONG_CLIP);
     lv_obj_set_width(empty_title_, 288);
     lv_obj_set_style_text_align(empty_title_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(empty_title_, LV_ALIGN_TOP_MID, 0, 36);
@@ -463,12 +486,12 @@ void Ppk2Screen::build_content(lv_obj_t* content) {
     lv_obj_clear_flag(panel_, LV_OBJ_FLAG_SCROLLABLE);
 
     overlay_title_ = ui::label(panel_, title_font_, "");
-    lv_label_set_long_mode(overlay_title_, LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(overlay_title_, LV_LABEL_LONG_CLIP);
     lv_obj_set_size(overlay_title_, 148, 14);
     lv_obj_set_pos(overlay_title_, 10, 6);
 
     overlay_subtitle_ = ui::label(panel_, small_font_, "");
-    lv_label_set_long_mode(overlay_subtitle_, LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(overlay_subtitle_, LV_LABEL_LONG_CLIP);
     lv_obj_set_size(overlay_subtitle_, 134, 14);
     lv_obj_set_style_text_align(overlay_subtitle_, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_align(overlay_subtitle_, LV_ALIGN_TOP_RIGHT, -10, 7);
@@ -485,7 +508,7 @@ void Ppk2Screen::build_content(lv_obj_t* content) {
         list_rows_[i] = row;
 
         list_left_[i] = ui::label(row, small_bold_font_, "");
-        lv_label_set_long_mode(list_left_[i], LV_LABEL_LONG_DOT);
+        lv_label_set_long_mode(list_left_[i], LV_LABEL_LONG_CLIP);
         lv_obj_set_width(list_left_[i], 186);
         lv_obj_align(list_left_[i], LV_ALIGN_LEFT_MID, 6, 0);
 
@@ -615,7 +638,7 @@ void Ppk2Screen::refresh() {
     const bool dark = vm.is_dark_mode();
     const auto pal = palette(dark);
     const std::size_t count = vm.ppk2_point_count();
-    const bool empty = count == 0;
+    const bool empty = count == 0 && !vm.ppk2_stats().has_data;
     const bool chart_mode = vm.ppk2_chart_mode();
 
     refresh_status(dark, pal);
@@ -674,7 +697,7 @@ void Ppk2Screen::refresh_status(bool dark, const view::ThemePalette& pal) {
                 break;
         }
     }
-    lv_obj_set_style_bg_color(status_dot_, dot, 0);
+    ui::set_bg_color(status_dot_, dot);
 
     std::string status;
     if (viewing) {
@@ -686,18 +709,17 @@ void Ppk2Screen::refresh_status(bool dark, const view::ThemePalette& pal) {
     else {
         status = vm.ppk2_phase_label() + " · " + vm.ppk2_port_name();
     }
-    lv_label_set_text(status_label_, status.c_str());
-    lv_obj_set_style_text_color(status_label_, vm.ppk2_phase() == viewmodel::Ppk2Phase::Error &&
-                                                     !viewing
-                                                 ? pal.error
-                                                 : pal.text,
-                                0);
+    ui::set_text(status_label_, ui::ellipsize(status, small_bold_font_, 134));
+    ui::set_text_color(status_label_,
+                       vm.ppk2_phase() == viewmodel::Ppk2Phase::Error && !viewing
+                           ? pal.error
+                           : pal.text);
 
     auto style_chip = [&](lv_obj_t* chip, const std::string& text, lv_color_t color) {
-        lv_label_set_text(chip, text.c_str());
-        lv_obj_set_style_bg_color(chip, color, 0);
-        lv_obj_set_style_bg_opa(chip, LV_OPA_20, 0);
-        lv_obj_set_style_text_color(chip, color, 0);
+        ui::set_text(chip, text);
+        ui::set_bg_color(chip, color);
+        ui::set_bg_opa(chip, LV_OPA_20);
+        ui::set_text_color(chip, color);
     };
 
     const bool smu = vm.ppk2_smu();
@@ -734,8 +756,8 @@ void Ppk2Screen::refresh_simple(bool dark, const view::ThemePalette& pal) {
     ui::style_card(hero_card_, pal, dark, 6);
     bool has_value = false;
     const double live_ua = displayed_live_ua(&has_value);
-    lv_label_set_text(big_value_, has_value ? format_current(live_ua).c_str() : "--");
-    lv_obj_set_style_text_color(big_value_, has_value ? pal.text : muted, 0);
+    ui::set_text(big_value_, has_value ? format_current(live_ua) : std::string("--"));
+    ui::set_text_color(big_value_, has_value ? pal.text : muted);
 
     std::string caption;
     if (vm.ppk2_viewing_log()) {
@@ -748,8 +770,8 @@ void Ppk2Screen::refresh_simple(bool dark, const view::ThemePalette& pal) {
                        std::to_string(vm.ppk2_dropped());
         }
     }
-    lv_label_set_text(live_caption_, caption.c_str());
-    lv_obj_set_style_text_color(live_caption_, muted, 0);
+    ui::set_text(live_caption_, caption);
+    ui::set_text_color(live_caption_, muted);
     draw_sparkline(dark, pal);
 
     const auto& stats = vm.ppk2_stats();
@@ -763,10 +785,10 @@ void Ppk2Screen::refresh_simple(bool dark, const view::ThemePalette& pal) {
     };
     for (int i = 0; i < kStatCount; ++i) {
         ui::style_card(stat_cards_[i], pal, dark, 5);
-        lv_label_set_text(stat_caption_[i], i18n::tr(captions_zh[i], captions_en[i]));
-        lv_obj_set_style_text_color(stat_caption_[i], muted, 0);
-        lv_label_set_text(stat_value_[i], values[i].c_str());
-        lv_obj_set_style_text_color(stat_value_[i], pal.text, 0);
+        ui::set_text(stat_caption_[i], i18n::tr(captions_zh[i], captions_en[i]));
+        ui::set_text_color(stat_caption_[i], muted);
+        ui::set_text(stat_value_[i], values[i]);
+        ui::set_text_color(stat_value_[i], pal.text);
     }
 
     ui::style_card(logic_card_, pal, dark, 4);
@@ -775,10 +797,10 @@ void Ppk2Screen::refresh_simple(bool dark, const view::ThemePalette& pal) {
     for (int i = 0; i < kLogicCount; ++i) {
         const bool high = ((logic >> i) & 0x01U) != 0;
         std::snprintf(pill_text, sizeof(pill_text), "D%d %d", i, high ? 1 : 0);
-        lv_label_set_text(logic_pills_[i], pill_text);
-        lv_obj_set_style_bg_color(logic_pills_[i], high ? pal.primary : pal.border, 0);
-        lv_obj_set_style_bg_opa(logic_pills_[i], high ? LV_OPA_20 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(logic_pills_[i], high ? pal.primary : muted, 0);
+        ui::set_text(logic_pills_[i], pill_text);
+        ui::set_bg_color(logic_pills_[i], high ? pal.primary : pal.border);
+        ui::set_bg_opa(logic_pills_[i], high ? LV_OPA_20 : LV_OPA_TRANSP);
+        ui::set_text_color(logic_pills_[i], high ? pal.primary : muted);
     }
 }
 
@@ -790,6 +812,25 @@ void Ppk2Screen::draw_sparkline(bool dark, const view::ThemePalette& pal) {
     const uint32_t bg = rgb_of(ui::card_color(pal, dark));
     const uint32_t grid = mix_rgb(bg, rgb_of(pal.border), 0.65);
     const uint32_t wave = rgb_of(pal.primary);
+
+    const std::size_t count = vm.ppk2_point_count();
+    const std::size_t take = std::min<std::size_t>(count, 120);
+    const std::size_t start = count - take;
+
+    uint32_t sig = 2166136261U;
+    sig = mix_hash(sig, bg);
+    sig = mix_hash(sig, grid);
+    sig = mix_hash(sig, wave);
+    sig = hash_size(sig, take);
+    for (std::size_t i = 0; i < take; ++i) {
+        sig = hash_float(sig, vm.ppk2_point_at(start + i).current_ua);
+    }
+    if (spark_has_sig_ && sig == spark_sig_) {
+        return;
+    }
+    spark_sig_ = sig;
+    spark_has_sig_ = true;
+
     std::fill(spark_buf_.begin(), spark_buf_.end(), argb_of(bg));
 
     // Baseline for orientation
@@ -797,13 +838,10 @@ void Ppk2Screen::draw_sparkline(bool dark, const view::ThemePalette& pal) {
         put_pixel(spark_buf_, kSparkW, kSparkH, x, kSparkH - 3, grid);
     }
 
-    const std::size_t count = vm.ppk2_point_count();
     if (count == 0) {
         lv_obj_invalidate(spark_canvas_);
         return;
     }
-    const std::size_t take = std::min<std::size_t>(count, 120);
-    const std::size_t start = count - take;
 
     double min_ua = 0.0;
     double max_ua = 0.0;
@@ -884,9 +922,9 @@ void Ppk2Screen::refresh_chart(bool dark, const view::ThemePalette& pal) {
 
     ui::style_card(chart_card_, pal, dark, 6);
     for (lv_obj_t* label : {chart_max_label_, chart_min_label_, chart_info_label_}) {
-        lv_obj_set_style_bg_color(label, card_bg, 0);
-        lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
-        lv_obj_set_style_text_color(label, muted, 0);
+        ui::set_bg_color(label, card_bg);
+        ui::set_bg_opa(label, LV_OPA_COVER);
+        ui::set_text_color(label, muted);
     }
 
     const std::size_t total = vm.ppk2_point_count();
@@ -905,23 +943,31 @@ void Ppk2Screen::refresh_chart(bool dark, const view::ThemePalette& pal) {
         info = std::string(i18n::tr("缩放 ", "Zoom ")) + std::to_string(vm.ppk2_zoom()) +
                "x " + std::to_string(std::clamp(vm.ppk2_pan(), 0, 1000) / 10) + "%";
     }
-    lv_label_set_text(chart_info_label_, info.c_str());
+    const int y_pan = std::clamp(vm.ppk2_y_pan(), -80, 80);
+    if (y_pan != 0) {
+        info += y_pan > 0 ? " Y+" : " Y";
+        info += std::to_string(y_pan) + "%";
+    }
+    ui::set_text(chart_info_label_, info);
 
     draw_chart(dark, pal);
 
-    lv_label_set_text(footer_,
-                      vm.ppk2_viewing_log()
-                          ? i18n::tr("←→ 平移  ↑↓ 缩放  F 全览  ENTER 返回实时",
-                                     "←→ Pan  ↑↓ Zoom  F Fit  ENTER Live")
-                          : i18n::tr("←→ 平移  ↑↓ 缩放  F 全览  DEL 清空  ENTER 运行/停止",
-                                     "←→ Pan  ↑↓ Zoom  F Fit  DEL Clear  ENTER Run/Stop"));
-    lv_obj_set_style_text_color(footer_, muted, 0);
+    ui::set_text(footer_,
+                 vm.ppk2_viewing_log()
+                     ? i18n::tr("←→平移 ↑↓缩放 W/S Y轴 F全览 ENTER实时",
+                                "←→ Pan ↑↓ Zoom W/S Y F Fit ENTER Live")
+                     : i18n::tr("←→平移 ↑↓缩放 W/S Y轴 F全览 DEL清空 ENTER运行/停止",
+                                "←→ Pan ↑↓ Zoom W/S Y F Fit DEL Clear ENTER Run/Stop"));
+    ui::set_text_color(footer_, muted);
 }
 
 void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
     auto& vm = view_model();
     if (chart_buf_.size() != static_cast<std::size_t>(kChartW * kChartH)) {
         return;
+    }
+    if (chart_cols_.size() != static_cast<std::size_t>(kChartW)) {
+        chart_cols_.assign(static_cast<std::size_t>(kChartW), ChartColumn{});
     }
     const uint32_t bg = rgb_of(ui::card_color(pal, dark));
     const uint32_t text_rgb = rgb_of(pal.text);
@@ -935,45 +981,140 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
     const uint32_t lane_off = mix_rgb(bg, text_rgb, 0.22);
     const uint32_t digit_color = mix_rgb(bg, text_rgb, 0.72);
 
-    std::fill(chart_buf_.begin(), chart_buf_.end(), argb_of(bg));
-
     const std::size_t total = vm.ppk2_point_count();
-    if (total == 0) {
-        lv_obj_invalidate(chart_canvas_);
-        return;
-    }
     std::size_t start = 0;
     std::size_t end = total;
     compute_chart_window(total, vm.ppk2_zoom(), vm.ppk2_pan(), start, end);
     const std::size_t n = end > start ? end - start : 0;
-    if (n == 0) {
-        lv_obj_invalidate(chart_canvas_);
-        return;
-    }
+    const uint8_t visible_lanes_mask = vm.ppk2_logic_visible();
+    const int y_pan = std::clamp(vm.ppk2_y_pan(), -80, 80);
+    const bool dense = n > static_cast<std::size_t>(kChartW);
 
     double min_ua = 0.0;
     double max_ua = 0.0;
     bool any = false;
-    for (std::size_t i = start; i < end; ++i) {
-        const auto& p = vm.ppk2_point_at(i);
-        if (!model::ppk2_point_valid(p)) {
-            continue;
+    if (n > 0) {
+        for (int x = 0; x < kChartW; ++x) {
+            chart_cols_[static_cast<std::size_t>(x)] = ChartColumn{};
         }
-        const double v = p.current_ua;
-        if (!any) {
-            min_ua = v;
-            max_ua = v;
-            any = true;
+        auto add_point = [](ChartColumn& col, const model::Ppk2Point& p) {
+            col.logic |= p.logic;
+            if (!model::ppk2_point_valid(p)) {
+                return;
+            }
+            const double v = static_cast<double>(p.current_ua);
+            if (col.count == 0) {
+                col.mn = v;
+                col.mx = v;
+            }
+            else {
+                col.mn = std::min(col.mn, v);
+                col.mx = std::max(col.mx, v);
+            }
+            col.sum += v;
+            col.count++;
+        };
+        if (!dense) {
+            for (std::size_t i = 0; i < n; ++i) {
+                const int x = n == 1
+                                  ? kChartW / 2
+                                  : static_cast<int>(static_cast<uint64_t>(i) * (kChartW - 1) /
+                                                     (n - 1));
+                add_point(chart_cols_[static_cast<std::size_t>(x)],
+                          vm.ppk2_point_at(start + i));
+            }
         }
         else {
-            min_ua = std::min(min_ua, v);
-            max_ua = std::max(max_ua, v);
+            // Dynamic sampling: visit at most kChartColSampleBudget evenly spaced points per
+            // pixel column (all of them when the column is sparse) and build the column
+            // envelope/avg/logic from those samples in a single pass.
+            for (int x = 0; x < kChartW; ++x) {
+                const std::size_t p0 =
+                    start + static_cast<std::size_t>(static_cast<uint64_t>(x) * n / kChartW);
+                std::size_t p1 =
+                    start + static_cast<std::size_t>(static_cast<uint64_t>(x + 1) * n / kChartW);
+                if (p1 <= p0) {
+                    p1 = p0 + 1;
+                }
+                if (p0 >= end) {
+                    break;
+                }
+                p1 = std::min(p1, end);
+                const std::size_t span = p1 - p0;
+                const std::size_t stride =
+                    span > kChartColSampleBudget
+                        ? (span + kChartColSampleBudget - 1) / kChartColSampleBudget
+                        : 1;
+                auto& col = chart_cols_[static_cast<std::size_t>(x)];
+                for (std::size_t i = p0; i < p1; i += stride) {
+                    add_point(col, vm.ppk2_point_at(i));
+                }
+                if ((span - 1) % stride != 0) {
+                    add_point(col, vm.ppk2_point_at(p1 - 1));
+                }
+            }
+        }
+        for (int x = 0; x < kChartW; ++x) {
+            const auto& col = chart_cols_[static_cast<std::size_t>(x)];
+            if (col.count == 0) {
+                continue;
+            }
+            if (!any) {
+                min_ua = col.mn;
+                max_ua = col.mx;
+                any = true;
+            }
+            else {
+                min_ua = std::min(min_ua, col.mn);
+                max_ua = std::max(max_ua, col.mx);
+            }
         }
     }
+
+    uint32_t sig = 2166136261U;
+    sig = mix_hash(sig, bg);
+    sig = mix_hash(sig, text_rgb);
+    sig = mix_hash(sig, primary_rgb);
+    sig = mix_hash(sig, info_rgb);
+    sig = mix_hash(sig, visible_lanes_mask);
+    sig = mix_hash(sig, static_cast<uint32_t>(y_pan + 128));
+    sig = hash_size(sig, total);
+    sig = hash_size(sig, start);
+    sig = hash_size(sig, end);
+    sig = mix_hash(sig, dense ? 1U : 0U);
+    if (n > 0) {
+        for (int x = 0; x < kChartW; ++x) {
+            const auto& col = chart_cols_[static_cast<std::size_t>(x)];
+            const float avg =
+                col.count > 0 ? static_cast<float>(col.sum / static_cast<double>(col.count))
+                              : 0.0f;
+            sig = mix_hash(sig, col.logic);
+            sig = mix_hash(sig, static_cast<uint32_t>(col.count));
+            sig = hash_float(sig, static_cast<float>(col.mn));
+            sig = hash_float(sig, static_cast<float>(col.mx));
+            sig = hash_float(sig, avg);
+        }
+    }
+    if (chart_has_sig_ && sig == chart_sig_) {
+        return;
+    }
+    chart_sig_ = sig;
+    chart_has_sig_ = true;
+
+    std::fill(chart_buf_.begin(), chart_buf_.end(), argb_of(bg));
+
+    if (total == 0 || n == 0) {
+        lv_obj_invalidate(chart_canvas_);
+        return;
+    }
+
     if (!any) {
-        lv_label_set_text(chart_max_label_, "--");
-        lv_label_set_text(chart_min_label_, "--");
-        lv_obj_set_pos(chart_min_label_, 5, 76);
+        ui::set_text(chart_max_label_, "--");
+        ui::set_text(chart_min_label_, "--");
+        if (chart_min_label_y_ != 76) {
+            lv_obj_set_pos(chart_min_label_, 5, 76);
+            chart_min_label_y_ = 76;
+        }
         lv_obj_invalidate(chart_canvas_);
         return;
     }
@@ -993,9 +1134,12 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
     if (min_ua >= 0.0 && y_min < 0.0) {
         y_min = 0.0;
     }
-    const double y_range = std::max(y_max - y_min, 1e-12);
+    const double fit_span = std::max(y_max - y_min, 1e-12);
+    const double y_shift = fit_span * static_cast<double>(y_pan) / 100.0;
+    const double view_min = y_min + y_shift;
+    const double view_max = y_max + y_shift;
+    const double y_range = std::max(view_max - view_min, 1e-12);
 
-    const uint8_t visible_lanes_mask = vm.ppk2_logic_visible();
     int lane_count = 0;
     for (int bit = 0; bit < 8; ++bit) {
         if (visible_lanes_mask & (1U << bit)) {
@@ -1025,15 +1169,13 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
     }
 
     auto y_of = [&](double ua) {
-        const double t = (ua - y_min) / y_range;
+        const double t = (ua - view_min) / y_range;
         int y = plot_bottom -
                 static_cast<int>(std::lround(std::clamp(t, 0.0, 1.0) * (plot_h - 1)));
         return std::clamp(y, plot_top, plot_bottom);
     };
 
-    std::vector<uint8_t> col_logic(static_cast<std::size_t>(kChartW), 0);
-
-    if (n <= static_cast<std::size_t>(kChartW)) {
+    if (!dense) {
         int prev_x = -1;
         int prev_y = 0;
         bool prev_valid = false;
@@ -1043,7 +1185,6 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
                               ? kChartW / 2
                               : static_cast<int>(static_cast<uint64_t>(i) * (kChartW - 1) /
                                                  (n - 1));
-            col_logic[static_cast<std::size_t>(x)] |= p.logic;
             if (!model::ppk2_point_valid(p)) {
                 prev_valid = false;
                 continue;
@@ -1065,50 +1206,15 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
         int prev_y = 0;
         bool prev_valid = false;
         for (int x = 0; x < kChartW; ++x) {
-            const std::size_t p0 =
-                start + static_cast<std::size_t>(static_cast<uint64_t>(x) * n / kChartW);
-            std::size_t p1 =
-                start + static_cast<std::size_t>(static_cast<uint64_t>(x + 1) * n / kChartW);
-            if (p1 <= p0) {
-                p1 = p0 + 1;
-            }
-            if (p0 >= end) {
-                break;
-            }
-            p1 = std::min(p1, end);
-
-            double col_min = 0.0;
-            double col_max = 0.0;
-            double col_sum = 0.0;
-            int col_count = 0;
-            uint8_t col_lgc = 0;
-            for (std::size_t i = p0; i < p1; ++i) {
-                const auto& p = vm.ppk2_point_at(i);
-                col_lgc |= p.logic;
-                if (!model::ppk2_point_valid(p)) {
-                    continue;
-                }
-                const double v = p.current_ua;
-                if (col_count == 0) {
-                    col_min = v;
-                    col_max = v;
-                }
-                else {
-                    col_min = std::min(col_min, v);
-                    col_max = std::max(col_max, v);
-                }
-                col_sum += v;
-                col_count++;
-            }
-            col_logic[static_cast<std::size_t>(x)] = col_lgc;
-            if (col_count == 0) {
+            const auto& col = chart_cols_[static_cast<std::size_t>(x)];
+            if (col.count == 0) {
                 prev_valid = false;
                 continue;
             }
-            const int y_top = y_of(col_max);
-            const int y_bot = y_of(col_min);
+            const int y_top = y_of(col.mx);
+            const int y_bot = y_of(col.mn);
             fill_rect(chart_buf_, kChartW, kChartH, x, y_top, x, y_bot, wave_env);
-            const int y_avg = y_of(col_sum / col_count);
+            const int y_avg = y_of(col.sum / static_cast<double>(col.count));
             if (prev_valid) {
                 draw_line(chart_buf_, kChartW, kChartH, prev_x, prev_y, x, y_avg, wave);
             }
@@ -1131,7 +1237,7 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
             draw_tiny_digit(chart_buf_, kChartW, kChartH, 1, top, bit, digit_color);
             for (int x = 10; x < kChartW; ++x) {
                 put_pixel(chart_buf_, kChartW, kChartH, x, top + 4, lane_off);
-                if (col_logic[static_cast<std::size_t>(x)] & bit_mask) {
+                if (chart_cols_[static_cast<std::size_t>(x)].logic & bit_mask) {
                     fill_rect(chart_buf_, kChartW, kChartH, x, top, x, top + 2, lane_on);
                 }
             }
@@ -1139,10 +1245,14 @@ void Ppk2Screen::draw_chart(bool dark, const view::ThemePalette& pal) {
         }
     }
 
-    lv_label_set_text(chart_max_label_, format_current(max_ua).c_str());
-    lv_label_set_text(chart_min_label_, format_current(min_ua).c_str());
+    ui::set_text(chart_max_label_, format_current(view_max));
+    ui::set_text(chart_min_label_, format_current(view_min));
     const int min_y = std::clamp(3 + plot_bottom - 12, 16, kChartH - 6);
-    lv_obj_set_pos(chart_min_label_, 5, std::min(min_y, 80));
+    const int label_y = std::min(min_y, 80);
+    if (chart_min_label_y_ != label_y) {
+        lv_obj_set_pos(chart_min_label_, 5, label_y);
+        chart_min_label_y_ = label_y;
+    }
 
     lv_obj_invalidate(chart_canvas_);
 }
@@ -1200,12 +1310,12 @@ void Ppk2Screen::refresh_empty(bool dark, const view::ThemePalette& pal) {
         icon_color = pal.warning;
     }
 
-    lv_label_set_text(empty_icon_, icon);
-    lv_obj_set_style_text_color(empty_icon_, icon_color, 0);
-    lv_label_set_text(empty_title_, title.c_str());
-    lv_obj_set_style_text_color(empty_title_, title_color, 0);
-    lv_label_set_text(empty_hint_, hint.c_str());
-    lv_obj_set_style_text_color(empty_hint_, muted, 0);
+    ui::set_text(empty_icon_, icon);
+    ui::set_text_color(empty_icon_, icon_color);
+    ui::set_text(empty_title_, ui::ellipsize(title, title_font_, 288));
+    ui::set_text_color(empty_title_, title_color);
+    ui::set_text(empty_hint_, hint);
+    ui::set_text_color(empty_hint_, muted);
 }
 
 void Ppk2Screen::refresh_overlay(bool dark, const view::ThemePalette& pal) {
@@ -1219,12 +1329,12 @@ void Ppk2Screen::refresh_overlay(bool dark, const view::ThemePalette& pal) {
 
     const lv_color_t muted = ui::muted_color(pal, dark);
     const lv_color_t card_bg = ui::card_color(pal, dark);
-    lv_obj_set_style_bg_color(panel_, card_bg, 0);
-    lv_obj_set_style_border_color(panel_, pal.border, 0);
-    lv_obj_set_style_shadow_color(panel_, lv_color_black(), 0);
-    lv_obj_set_style_text_color(overlay_title_, pal.text, 0);
-    lv_obj_set_style_text_color(overlay_subtitle_, muted, 0);
-    lv_obj_set_style_text_color(overlay_hint_, muted, 0);
+    ui::set_bg_color(panel_, card_bg);
+    ui::set_border_color(panel_, pal.border);
+    ui::set_shadow_color(panel_, lv_color_black());
+    ui::set_text_color(overlay_title_, pal.text);
+    ui::set_text_color(overlay_subtitle_, muted);
+    ui::set_text_color(overlay_hint_, muted);
 
     for (int i = 0; i < kListRows; ++i) {
         ui::show(list_rows_[i], false);
@@ -1238,25 +1348,33 @@ void Ppk2Screen::refresh_overlay(bool dark, const view::ThemePalette& pal) {
 
     switch (overlay) {
         case viewmodel::Ppk2Overlay::Ports: {
-            lv_label_set_text(overlay_title_, i18n::tr("选择 PPK2 串口", "Select PPK2 port"));
-            lv_label_set_text(overlay_subtitle_, vm.ppk2_port_name().c_str());
-            lv_label_set_text(overlay_hint_,
-                              i18n::tr("↑↓ 选择 · ENTER 连接 · R 刷新 · ESC 取消",
-                                       "↑↓ Select · ENTER Connect · R Refresh · ESC Cancel"));
+            ui::set_text(overlay_title_,
+                         ui::ellipsize(i18n::tr("选择 PPK2 串口", "Select PPK2 port"),
+                                       title_font_, 148));
+            ui::set_text(overlay_subtitle_,
+                         ui::ellipsize(vm.ppk2_port_name(), small_font_, 134));
+            ui::set_text(overlay_hint_,
+                         i18n::tr("↑↓ 选择 · ENTER 连接 · R 刷新 · ESC 取消",
+                                  "↑↓ Select · ENTER Connect · R Refresh · ESC Cancel"));
             refresh_ports_list(pal, dark);
             break;
         }
         case viewmodel::Ppk2Overlay::Power: {
-            lv_label_set_text(overlay_title_, i18n::tr("电源与采样", "Power & sampling"));
-            lv_label_set_text(overlay_subtitle_, vm.ppk2_port_name().c_str());
-            lv_label_set_text(overlay_hint_,
-                              i18n::tr("↑↓ 行 · ←→ 调整 · ENTER 应用 · ESC 取消",
-                                       "↑↓ Row · ←→ Adjust · ENTER Apply · ESC Cancel"));
+            ui::set_text(overlay_title_,
+                         ui::ellipsize(i18n::tr("电源与采样", "Power & sampling"),
+                                       title_font_, 148));
+            ui::set_text(overlay_subtitle_,
+                         ui::ellipsize(vm.ppk2_port_name(), small_font_, 134));
+            ui::set_text(overlay_hint_,
+                         i18n::tr("↑↓ 行 · ←→ 调整 · ENTER 应用 · ESC 取消",
+                                  "↑↓ Row · ←→ Adjust · ENTER Apply · ESC Cancel"));
             refresh_power_overlay(pal, dark);
             break;
         }
         case viewmodel::Ppk2Overlay::Log: {
-            lv_label_set_text(overlay_title_, i18n::tr("应用空间日志", "App space logs"));
+            ui::set_text(overlay_title_,
+                         ui::ellipsize(i18n::tr("应用空间日志", "App space logs"),
+                                       title_font_, 148));
             std::string sub;
             if (vm.ppk2_loading_log()) {
                 sub = i18n::tr("载入中…", "Loading...");
@@ -1274,8 +1392,8 @@ void Ppk2Screen::refresh_overlay(bool dark, const view::ThemePalette& pal) {
             else {
                 sub = i18n::tr("应用空间不可用", "App space unavailable");
             }
-            lv_label_set_text(overlay_subtitle_, sub.c_str());
-            lv_label_set_text(
+            ui::set_text(overlay_subtitle_, ui::ellipsize(sub, small_font_, 134));
+            ui::set_text(
                 overlay_hint_,
                 i18n::tr("↑↓ 选择 · ENTER 打开 · L 记录 · R 刷新 · ESC 关闭",
                          "↑↓ Sel · ENTER Open · L Rec · R Refresh · ESC Back"));
@@ -1283,12 +1401,15 @@ void Ppk2Screen::refresh_overlay(bool dark, const view::ThemePalette& pal) {
             break;
         }
         case viewmodel::Ppk2Overlay::Logic: {
-            lv_label_set_text(overlay_title_, i18n::tr("逻辑输入 D0–D7", "Logic inputs D0-D7"));
-            lv_label_set_text(overlay_subtitle_,
-                              i18n::tr("仅输入，非输出", "Inputs only, not outputs"));
-            lv_label_set_text(overlay_hint_,
-                              i18n::tr("↑↓ 选择 · ENTER 显示/隐藏 · A 全部显示 · ESC 返回",
-                                       "↑↓ Sel · ENTER Show/Hide · A Show all · ESC Back"));
+            ui::set_text(overlay_title_,
+                         ui::ellipsize(i18n::tr("逻辑输入 D0–D7", "Logic inputs D0-D7"),
+                                       title_font_, 148));
+            ui::set_text(overlay_subtitle_,
+                         ui::ellipsize(i18n::tr("仅输入，非输出", "Inputs only, not outputs"),
+                                       small_font_, 134));
+            ui::set_text(overlay_hint_,
+                         i18n::tr("↑↓ 选择 · ENTER 显示/隐藏 · A 全部显示 · ESC 返回",
+                                  "↑↓ Sel · ENTER Show/Hide · A Show all · ESC Back"));
             refresh_logic_overlay(pal, dark);
             break;
         }
@@ -1305,19 +1426,22 @@ void Ppk2Screen::refresh_ports_list(const view::ThemePalette& pal, bool dark) {
     const int count = static_cast<int>(ports.size());
 
     auto style_row = [&](lv_obj_t* row, bool selected, bool empty_row) {
-        lv_obj_set_style_bg_color(row, pal.primary, 0);
-        lv_obj_set_style_bg_opa(row, selected ? LV_OPA_20 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_color(row, empty_row ? pal.border : pal.primary, 0);
-        lv_obj_set_style_border_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        ui::set_bg_color(row, pal.primary);
+        ui::set_bg_opa(row, selected ? LV_OPA_20 : LV_OPA_TRANSP);
+        ui::set_border_color(row, empty_row ? pal.border : pal.primary);
+        ui::set_border_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP);
     };
 
     if (count == 0) {
         ui::show(list_rows_[0], true);
         style_row(list_rows_[0], false, true);
-        lv_label_set_text(list_left_[0],
-                          i18n::tr("未发现串口，按 R 刷新", "No serial ports — press R to refresh"));
-        lv_obj_set_style_text_color(list_left_[0], muted, 0);
-        lv_label_set_text(list_right_[0], "");
+        const std::string msg =
+            vm.ppk2_ports_scanning()
+                ? i18n::tr("正在扫描串口…", "Scanning ports...")
+                : i18n::tr("未发现串口，按 R 刷新", "No serial ports — press R to refresh");
+        ui::set_text(list_left_[0], ui::ellipsize(msg, small_bold_font_, 186));
+        ui::set_text_color(list_left_[0], muted);
+        ui::set_text(list_right_[0], "");
         return;
     }
 
@@ -1342,12 +1466,12 @@ void Ppk2Screen::refresh_ports_list(const view::ThemePalette& pal, bool dark) {
         std::string name = port.short_label.empty()
                                ? (port.label.empty() ? port.device : port.label)
                                : port.short_label;
-        lv_label_set_text(list_left_[i], name.c_str());
-        lv_obj_set_style_text_color(list_left_[i], pal.text, 0);
+        ui::set_text(list_left_[i], ui::ellipsize(name, small_bold_font_, 186));
+        ui::set_text_color(list_left_[i], pal.text);
 
         const bool is_ppk2 = vm.ppk2_port_is_device(idx);
-        lv_label_set_text(list_right_[i], is_ppk2 ? "PPK2" : i18n::tr("串口", "Serial"));
-        lv_obj_set_style_text_color(list_right_[i], is_ppk2 ? pal.primary : muted, 0);
+        ui::set_text(list_right_[i], is_ppk2 ? "PPK2" : i18n::tr("串口", "Serial"));
+        ui::set_text_color(list_right_[i], is_ppk2 ? pal.primary : muted);
     }
 }
 
@@ -1359,28 +1483,31 @@ void Ppk2Screen::refresh_logs_list(const view::ThemePalette& pal, bool dark) {
     const int count = static_cast<int>(logs.size());
 
     auto style_row = [&](lv_obj_t* row, bool selected, bool empty_row) {
-        lv_obj_set_style_bg_color(row, pal.primary, 0);
-        lv_obj_set_style_bg_opa(row, selected ? LV_OPA_20 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_color(row, empty_row ? pal.border : pal.primary, 0);
-        lv_obj_set_style_border_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        ui::set_bg_color(row, pal.primary);
+        ui::set_bg_opa(row, selected ? LV_OPA_20 : LV_OPA_TRANSP);
+        ui::set_border_color(row, empty_row ? pal.border : pal.primary);
+        ui::set_border_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP);
     };
 
     if (!storage.present) {
         ui::show(list_rows_[0], true);
         style_row(list_rows_[0], false, true);
-        lv_label_set_text(list_left_[0],
-                          i18n::tr("应用空间不可用", "App space unavailable"));
-        lv_obj_set_style_text_color(list_left_[0], muted, 0);
-        lv_label_set_text(list_right_[0], "");
+        ui::set_text(list_left_[0],
+                     ui::ellipsize(i18n::tr("应用空间不可用", "App space unavailable"),
+                                   small_bold_font_, 186));
+        ui::set_text_color(list_left_[0], muted);
+        ui::set_text(list_right_[0], "");
         return;
     }
     if (!storage.writable) {
         ui::show(list_rows_[0], true);
         style_row(list_rows_[0], false, true);
-        lv_label_set_text(list_left_[0], i18n::tr("存储只读，无法记录或保存",
-                                                  "Storage is read-only — cannot record"));
-        lv_obj_set_style_text_color(list_left_[0], muted, 0);
-        lv_label_set_text(list_right_[0], "");
+        ui::set_text(list_left_[0],
+                     ui::ellipsize(i18n::tr("存储只读，无法记录或保存",
+                                            "Storage is read-only — cannot record"),
+                                   small_bold_font_, 186));
+        ui::set_text_color(list_left_[0], muted);
+        ui::set_text(list_right_[0], "");
         return;
     }
     if (count == 0) {
@@ -1396,9 +1523,9 @@ void Ppk2Screen::refresh_logs_list(const view::ThemePalette& pal, bool dark) {
         else {
             msg = i18n::tr("暂无日志，按 L 开始记录", "No logs yet — press L to record");
         }
-        lv_label_set_text(list_left_[0], msg.c_str());
-        lv_obj_set_style_text_color(list_left_[0], muted, 0);
-        lv_label_set_text(list_right_[0], "");
+        ui::set_text(list_left_[0], ui::ellipsize(msg, small_bold_font_, 186));
+        ui::set_text_color(list_left_[0], muted);
+        ui::set_text(list_right_[0], "");
         return;
     }
 
@@ -1420,18 +1547,18 @@ void Ppk2Screen::refresh_logs_list(const view::ThemePalette& pal, bool dark) {
         style_row(list_rows_[i], is_selected, false);
 
         const auto& entry = logs[static_cast<std::size_t>(idx)];
-        lv_label_set_text(list_left_[i], entry.name.c_str());
-        lv_obj_set_style_text_color(list_left_[i], entry.valid ? pal.text : muted, 0);
+        ui::set_text(list_left_[i], ui::ellipsize(entry.name, small_bold_font_, 186));
+        ui::set_text_color(list_left_[i], entry.valid ? pal.text : muted);
         if (!entry.valid) {
-            lv_label_set_text(list_right_[i], i18n::tr("无效", "Invalid"));
-            lv_obj_set_style_text_color(list_right_[i], pal.error, 0);
+            ui::set_text(list_right_[i], i18n::tr("无效", "Invalid"));
+            ui::set_text_color(list_right_[i], pal.error);
         }
         else {
             const std::string meta =
                 format_duration_row(entry.duration_s) + " · " +
                 format_size_compact(entry.size_bytes);
-            lv_label_set_text(list_right_[i], meta.c_str());
-            lv_obj_set_style_text_color(list_right_[i], muted, 0);
+            ui::set_text(list_right_[i], meta);
+            ui::set_text_color(list_right_[i], muted);
         }
     }
 }
@@ -1460,16 +1587,14 @@ void Ppk2Screen::refresh_power_overlay(const view::ThemePalette& pal, bool dark)
         ui::show(power_rows_[i], true);
         const bool is_selected = i == selected;
         const bool disabled = (i == 1 && !smu);
-        lv_obj_set_style_bg_color(power_rows_[i], pal.primary, 0);
-        lv_obj_set_style_bg_opa(power_rows_[i], is_selected ? LV_OPA_20 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_color(power_rows_[i], pal.primary, 0);
-        lv_obj_set_style_border_opa(power_rows_[i], is_selected ? LV_OPA_COVER : LV_OPA_TRANSP,
-                                    0);
+        ui::set_bg_color(power_rows_[i], pal.primary);
+        ui::set_bg_opa(power_rows_[i], is_selected ? LV_OPA_20 : LV_OPA_TRANSP);
+        ui::set_border_color(power_rows_[i], pal.primary);
+        ui::set_border_opa(power_rows_[i], is_selected ? LV_OPA_COVER : LV_OPA_TRANSP);
 
-        lv_label_set_text(power_caption_[i], i18n::tr(captions_zh[i], captions_en[i]));
-        lv_label_set_text(power_value_[i], values[i].c_str());
-        lv_obj_set_style_text_color(power_caption_[i],
-                                    disabled ? pal.text_disabled : pal.text, 0);
+        ui::set_text(power_caption_[i], i18n::tr(captions_zh[i], captions_en[i]));
+        ui::set_text(power_value_[i], values[i]);
+        ui::set_text_color(power_caption_[i], disabled ? pal.text_disabled : pal.text);
         lv_color_t value_color = disabled ? pal.text_disabled : pal.text;
         if (i == 1 && smu && output) {
             value_color = pal.success;
@@ -1477,7 +1602,7 @@ void Ppk2Screen::refresh_power_overlay(const view::ThemePalette& pal, bool dark)
         else if (is_selected && !disabled) {
             value_color = pal.primary;
         }
-        lv_obj_set_style_text_color(power_value_[i], value_color, 0);
+        ui::set_text_color(power_value_[i], value_color);
     }
     (void)muted;
 }
@@ -1497,18 +1622,16 @@ void Ppk2Screen::refresh_logic_overlay(const view::ThemePalette& pal, bool dark)
         const bool high = (logic & bit_mask) != 0;
         const bool shown = (visible & bit_mask) != 0;
 
-        lv_obj_set_style_bg_color(logic_cells_[i], is_selected ? pal.primary : pal.border, 0);
-        lv_obj_set_style_bg_opa(logic_cells_[i], is_selected ? LV_OPA_20 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_color(logic_cells_[i], is_selected ? pal.primary : pal.border,
-                                      0);
-        lv_obj_set_style_border_opa(logic_cells_[i], LV_OPA_COVER, 0);
+        ui::set_bg_color(logic_cells_[i], is_selected ? pal.primary : pal.border);
+        ui::set_bg_opa(logic_cells_[i], is_selected ? LV_OPA_20 : LV_OPA_TRANSP);
+        ui::set_border_color(logic_cells_[i], is_selected ? pal.primary : pal.border);
+        ui::set_border_opa(logic_cells_[i], LV_OPA_COVER);
 
-        lv_obj_set_style_text_color(logic_names_[i], pal.text, 0);
-        lv_label_set_text(logic_value_[i], high ? "1" : "0");
-        lv_obj_set_style_text_color(logic_value_[i],
-                                    high ? pal.primary : muted, 0);
-        lv_label_set_text(logic_eye_[i], shown ? ICON_EYE : ICON_EYE_SLASH);
-        lv_obj_set_style_text_color(logic_eye_[i], shown ? pal.primary : pal.text_disabled, 0);
+        ui::set_text_color(logic_names_[i], pal.text);
+        ui::set_text(logic_value_[i], high ? "1" : "0");
+        ui::set_text_color(logic_value_[i], high ? pal.primary : muted);
+        ui::set_text(logic_eye_[i], shown ? ICON_EYE : ICON_EYE_SLASH);
+        ui::set_text_color(logic_eye_[i], shown ? pal.primary : pal.text_disabled);
     }
 }
 

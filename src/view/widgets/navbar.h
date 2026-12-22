@@ -39,10 +39,9 @@ private:
     static void update_icons_cb(lv_observer_t* observer, lv_subject_t* subject);
 
     viewmodel::BaseViewModel& view_model_;
-    app::AssetManager& assets_;
-    std::array<std::unique_ptr<IconButton>, 5> icon_buttons_;
-    std::array<NavClick, 5> click_slots_{};
-    lv_font_t* icon_font_{nullptr};
+    std::array<std::unique_ptr<IconButton>, 4> icon_buttons_;
+    std::array<NavClick, 4> click_slots_{};
+    const lv_font_t* label_font_{nullptr};
     lv_observer_t* page_observer_{nullptr};
     lv_observer_t* rev_observer_{nullptr};
     lv_observer_t* theme_observer_{nullptr};

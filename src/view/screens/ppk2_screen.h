@@ -112,8 +112,22 @@ private:
     const lv_font_t* icon_font_{nullptr};
     const lv_font_t* eye_font_{nullptr};
 
+    struct ChartColumn {
+        double mn{0.0};
+        double mx{0.0};
+        double sum{0.0};
+        int count{0};
+        uint8_t logic{0};
+    };
+
     std::vector<uint32_t> chart_buf_;
     std::vector<uint32_t> spark_buf_;
+    std::vector<ChartColumn> chart_cols_;
+    bool spark_has_sig_{false};
+    uint32_t spark_sig_{0};
+    bool chart_has_sig_{false};
+    uint32_t chart_sig_{0};
+    int32_t chart_min_label_y_{-1};
 };
 
 } // namespace screen

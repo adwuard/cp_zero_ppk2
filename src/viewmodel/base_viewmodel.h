@@ -40,7 +40,7 @@ enum class ToastTone {
 };
 
 struct NavItem {
-    const char* icon{""};
+    const char* label{""};
     bool enabled{false};
 };
 
@@ -117,6 +117,7 @@ public:
     int ppk2_rate_hz() const;
     std::string ppk2_rate_text() const;
     const std::vector<model::SerialPort>& ppk2_ports() const;
+    bool ppk2_ports_scanning() const;
     int ppk2_port_index() const;
     std::string ppk2_port_name() const;
     bool ppk2_port_is_device(int index) const;
@@ -139,6 +140,7 @@ public:
     bool ppk2_chart_mode() const;
     int ppk2_zoom() const;
     int ppk2_pan() const;
+    int ppk2_y_pan() const;
     uint8_t ppk2_logic_visible() const;
     Ppk2Overlay ppk2_overlay() const;
     int ppk2_port_row() const;
@@ -166,6 +168,7 @@ public:
     void ppk2_cycle_rate(int delta);
     void ppk2_chart_zoom(int delta);
     void ppk2_chart_pan(int delta);
+    void ppk2_chart_y_scroll(int delta);
     void ppk2_chart_fit();
     void ppk2_refresh_storage();
     void ppk2_load_selected_log();
@@ -208,6 +211,7 @@ private:
         int vdd_mv{3300};
         int rate_index{2};
         std::string device;
+        std::vector<std::string> alternates;
         std::string log_dir;
     };
     struct Ppk2UiBatch {
@@ -219,11 +223,14 @@ private:
         uint8_t logic{0};
         uint64_t dropped_delta{0};
         uint64_t log_samples{0};
+        double rate_hz{0.0};
     };
     void ppk2_load_settings();
     void ppk2_save_settings();
     void bump_ppk2();
-    void ppk2_refresh_ports_impl();
+    void ppk2_tick_batch_bump();
+    void ppk2_request_ports_scan(bool autoconnect);
+    void ppk2_apply_ports(std::vector<model::SerialPort> ports, uint32_t gen);
     void ppk2_connect_index(int index);
     void ppk2_push(Ppk2Command command);
     void ppk2_worker_loop();
@@ -244,7 +251,8 @@ private:
     void ppk2_post_connection(uint32_t gen,
                               bool ok,
                               const std::string& error,
-                              const std::string& hw = {});
+                              const std::string& hw = {},
+                              const std::string& device = {});
     void ppk2_post_state(uint32_t gen);
     void ppk2_post_log(uint32_t gen,
                        uint32_t req,
@@ -255,7 +263,8 @@ private:
     void ppk2_apply_connection(uint32_t gen,
                                bool ok,
                                const std::string& error,
-                               const std::string& hw = {});
+                               const std::string& hw = {},
+                               const std::string& device = {});
     void ppk2_apply_state(uint32_t gen, bool smu, bool output, int vdd, int rate_index,
                           bool streaming);
     void ppk2_apply_log(uint32_t gen,
@@ -298,7 +307,7 @@ private:
     std::deque<std::function<void()>> jobs_;
     bool worker_stop_{false};
     std::mutex ui_mutex_;
-    std::vector<std::function<void()>> ui_jobs_;
+    std::deque<std::function<void()>> ui_jobs_;
     std::atomic<bool> shutting_down_{false};
     lv_timer_t* async_timer_{nullptr};
     bool started_{false};
@@ -318,12 +327,22 @@ private:
     int ppk2_vdd_mv_{3300};
     int ppk2_rate_index_{2};
     std::vector<model::SerialPort> ppk2_ports_;
+    bool ppk2_ports_scan_inflight_{false};
+    uint32_t ppk2_ports_gen_{0};
+    bool ppk2_ports_autoconnect_{false};
+    bool ppk2_ports_toast_{false};
+    std::string ppk2_last_good_device_;
     int ppk2_port_index_{0};
     uint32_t ppk2_conn_gen_{0};
     std::atomic<uint32_t> ppk2_epoch_{0};
+    std::atomic<int> ppk2_ui_batches_{0};
+    bool ppk2_batch_bump_pending_{false};
+    std::chrono::steady_clock::time_point ppk2_last_batch_bump_{};
     std::deque<model::Ppk2Point> ppk2_live_points_;
     model::Ppk2Stats ppk2_live_stats_;
     double ppk2_live_sum_ua_{0.0};
+    double ppk2_live_valid_dt_{0.0};
+    double ppk2_live_rate_hz_{0.0};
     double ppk2_live_ua_{0.0};
     uint8_t ppk2_live_logic_{0};
     uint64_t ppk2_dropped_{0};
@@ -346,6 +365,7 @@ private:
     bool ppk2_chart_mode_{false};
     int ppk2_zoom_{0};
     int ppk2_pan_{0};
+    int ppk2_y_pan_{0};
     uint8_t ppk2_logic_visible_{0xFF};
     Ppk2Overlay ppk2_overlay_{Ppk2Overlay::None};
     int ppk2_port_row_{0};
@@ -374,7 +394,10 @@ private:
     bool ppk2_w_streaming_{false};
     int ppk2_w_vdd_mv_{3300};
     int ppk2_w_rate_index_{2};
-    int ppk2_w_factor_{100};
+    double ppk2_w_hw_rate_{0.0};
+    uint64_t ppk2_w_rate_words_{0};
+    std::chrono::steady_clock::time_point ppk2_w_rate_window_start_{};
+    double ppk2_w_bucket_accum_{0.0};
     int ppk2_w_bucket_count_{0};
     double ppk2_w_bucket_sum_{0.0};
     int ppk2_w_bucket_valid_{0};

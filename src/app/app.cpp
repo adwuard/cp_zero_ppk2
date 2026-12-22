@@ -23,6 +23,11 @@
 #include <memory>
 #include <string>
 
+#if !USE_DESKTOP
+#include <cerrno>
+#include <ctime>
+#endif
+
 #if USE_DESKTOP
 #include "desktop_simulator_frame.h"
 #endif
@@ -287,6 +292,16 @@ private:
 };
 
 #if !USE_DESKTOP
+// The fbdev driver only registers a tick callback; without a delay callback LVGL's
+// lv_delay_ms() busy-waits and pins the main loop at 100% CPU.
+void sleep_ms(uint32_t ms) {
+    struct timespec request {};
+    request.tv_sec = static_cast<time_t>(ms / 1000U);
+    request.tv_nsec = static_cast<long>((ms % 1000U) * 1000000U);
+    while (::nanosleep(&request, &request) != 0 && errno == EINTR) {
+    }
+}
+
 lv_display_t* init_device_display() {
 #if APP_USE_DRM
     auto* display = lv_linux_drm_create();
@@ -356,6 +371,7 @@ int Application::run() {
     DesktopSimulatorFrame simulator_frame(assets);
     auto* display = simulator_frame.display();
 #else
+    lv_delay_set_cb(sleep_ms);
     auto* display = init_device_display();
 #endif
     if (!display) {

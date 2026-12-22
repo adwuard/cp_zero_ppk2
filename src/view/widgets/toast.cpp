@@ -102,9 +102,13 @@ void Toast::show_highlighted(const std::string& prefix,
 }
 
 void Toast::show_current_message(uint32_t duration_ms, bool persistent) {
+    apply_theme_colors();
     update_size();
-    apply_theme();
-    lv_obj_move_foreground(core_obj_);
+    lv_obj_t* parent = lv_obj_get_parent(core_obj_);
+    const int32_t index = lv_obj_get_index(core_obj_);
+    if (!parent || index < static_cast<int32_t>(lv_obj_get_child_count(parent)) - 1) {
+        lv_obj_move_foreground(core_obj_);
+    }
     lv_obj_remove_flag(core_obj_, LV_OBJ_FLAG_HIDDEN);
 
     if (hide_timer_) {
@@ -248,7 +252,7 @@ void Toast::update_size() {
     lv_obj_center(label_);
 }
 
-void Toast::apply_theme() {
+void Toast::apply_theme_colors() {
     if (!core_obj_) {
         return;
     }
@@ -257,6 +261,14 @@ void Toast::apply_theme() {
     lv_obj_set_style_bg_color(core_obj_, colors.button, 0);
     lv_obj_set_style_shadow_color(core_obj_, lv_color_black(), 0);
     lv_obj_set_style_text_color(label_, colors.text, 0);
+}
+
+void Toast::apply_theme() {
+    if (!core_obj_) {
+        return;
+    }
+
+    apply_theme_colors();
     update_label_text();
     lv_obj_update_layout(label_);
     lv_obj_center(label_);

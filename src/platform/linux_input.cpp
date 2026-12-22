@@ -25,7 +25,6 @@ namespace {
 std::array<lv_obj_t*, kNavKeyCount> nav_buttons{};
 uint32_t last_key = 0;
 bool last_key_pressed = false;
-bool nav_shortcut_mode = false;
 uint32_t pressed_key = 0;
 uint32_t press_started_at = 0;
 bool long_press_sent = false;
@@ -52,35 +51,15 @@ struct EvdevKeypad {
 #endif
 
 size_t nav_key_to_index(uint32_t key) {
-    if (nav_shortcut_mode) {
-        switch (key) {
-            case LV_KEY_ESC:
-                return 4;
-            case 'z':
-            case 'Z':
-            case LV_KEY_LEFT:
-                return 1;
-            case 'c':
-            case 'C':
-            case LV_KEY_RIGHT:
-                return 3;
-            default:
-                return kNavKeyCount;
-        }
-    }
-
     switch (key) {
-        case '4':
-        case LV_KEY_ESC:
-            return 0;
         case '5':
-            return 1;
+            return 0;
         case '6':
-            return 2;
+            return 1;
         case '7':
-            return 3;
+            return 2;
         case '8':
-            return 4;
+            return 3;
         default:
             return kNavKeyCount;
     }
@@ -630,10 +609,6 @@ void attach_key_router(lv_indev_t* indev) {
     }
 
     lv_indev_add_event_cb(indev, key_event_cb, LV_EVENT_KEY, nullptr);
-}
-
-void set_nav_shortcut_mode(bool enabled) {
-    nav_shortcut_mode = enabled;
 }
 
 void register_nav_button(size_t index, lv_obj_t* button) {

@@ -36,7 +36,7 @@ const HelpPageRows kPpk2Rows = {
     "PPK2",
     {{
         {"ENTER", "ENTER", "运行 / 暂停采样 · 返回实时", "Run / pause · back to live"},
-        {"← / →", "← / →", "曲线平移", "Pan chart"},
+        {"←/→ · W/S", "←/→ · W/S", "曲线平移 · Y轴滚动", "Pan · scroll Y"},
         {"↑ / ↓", "↑ / ↓", "缩放曲线 / 切换采样率", "Zoom chart / cycle rate"},
         {"DEL / L / G", "DEL / L / G", "清空 · 记录日志 · 逻辑输入", "Clear · log · logic in"},
         {"R / F / T", "R / F / T", "复位 · 全览 · 明暗主题", "Reset · fit · theme"},

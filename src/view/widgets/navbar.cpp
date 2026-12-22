@@ -6,21 +6,20 @@
 
 #include "navbar.h"
 
-#include "asset_manager.h"
 #include "bindings.h"
 #include "linux_input.h"
 #include "theme.h"
-#include "ui_const.h"
 
 namespace view::widgets {
 namespace {
 
-constexpr std::array<int32_t, 5> kNavButtonXOffsets = {30, 17, 2, -15, -30};
+constexpr int32_t kNavButtonWidth  = 64;
+constexpr int32_t kNavButtonHeight = 20;
 
 } // namespace
 
-NavBar::NavBar(lv_obj_t* parent, viewmodel::BaseViewModel& view_model, app::AssetManager& assets)
-    : BaseWidgets(parent), view_model_(view_model), assets_(assets) {}
+NavBar::NavBar(lv_obj_t* parent, viewmodel::BaseViewModel& view_model, app::AssetManager&)
+    : BaseWidgets(parent), view_model_(view_model) {}
 
 NavBar::~NavBar() {
     for (size_t i = 0; i < icon_buttons_.size(); ++i) {
@@ -60,7 +59,6 @@ void NavBar::build() {
     lv_obj_set_style_pad_right(core_obj_, 8, 0);
     reactive::bind_theme(core_obj_, view_model_.dark_mode_subject(), reactive::ThemeRole::Bar);
 
-    platform::set_nav_shortcut_mode(false);
     create_icon_buttons();
     page_observer_ =
         reactive::observe_obj(core_obj_, view_model_.current_page_subject(), update_icons_cb, this);
@@ -74,24 +72,23 @@ void NavBar::build() {
 void NavBar::create_icon_buttons() {
     const auto light_color = view::palette(false).text;
     const auto dark_color = view::palette(true).text;
-    icon_font_ = assets_.load_font("Phosphor-Fill.ttf", 18);
+    label_font_ = &lv_font_montserrat_12;
 
     for (size_t i = 0; i < icon_buttons_.size(); ++i) {
         click_slots_[i].view_model = &view_model_;
         click_slots_[i].index = static_cast<int>(i);
         icon_buttons_[i] = std::make_unique<IconButton>(core_obj_,
                                                         view_model_,
-                                                        30,
-                                                        20,
+                                                        kNavButtonWidth,
+                                                        kNavButtonHeight,
                                                         "",
-                                                        icon_font_ ? icon_font_ : &lv_font_montserrat_14,
+                                                        label_font_,
                                                         light_color,
                                                         dark_color,
                                                         nullptr,
                                                         nullptr,
                                                         true);
         icon_buttons_[i]->build();
-        lv_obj_set_style_translate_x(icon_buttons_[i]->root(), kNavButtonXOffsets[i], 0);
         lv_obj_add_event_cb(icon_buttons_[i]->root(), nav_click_cb, LV_EVENT_CLICKED,
                             &click_slots_[i]);
         platform::register_nav_button(i, icon_buttons_[i]->root());
@@ -99,14 +96,13 @@ void NavBar::create_icon_buttons() {
 }
 
 void NavBar::update_icon_buttons() {
-    platform::set_nav_shortcut_mode(false);
     for (size_t i = 0; i < icon_buttons_.size(); ++i) {
         auto& button = icon_buttons_[i];
         if (!button) {
             continue;
         }
         const auto item = view_model_.nav_item(static_cast<int>(i));
-        button->set_text(item.icon);
+        button->set_text(item.label);
         button->set_enabled(item.enabled);
     }
 }
