@@ -1,0 +1,42 @@
+{
+  "app_name": "PPK2 Power Profiler",
+  "package_name": "ppk2_profiler",
+  "version": "0.1.0",
+  "bin_name": "ppk2_profiler",
+  "description": "Nordic Power Profiler style PPK2 current measurement app for CardputerZero",
+
+  "store": {
+    "summary": "Connect a Nordic PPK2, view live current and logic traces, control power, and log to the system disk.",
+    "description": "PPK2 Power Profiler turns CardputerZero into a keyboard-driven Nordic Power Profiler for the Nordic Power Profiler Kit II (PPK2).\n\nFeatures:\n- Connect over USB serial with automatic PPK2 detection, port picker (key 5), and device reset (R).\n- Live dynamic chart and a compact Simple mode (key 7 toggles) with average, peak, charge and duration stats.\n- Chart mode with zoom (Up/Down), pan (Left/Right), fit (F) and full D0-D7 logic input overlay (G).\n- Power controls (key 6): SMU / Ampere mode, VDD output on/off, 0.8-5.0 V regulator and sampling rate (100 kHz to 10 Hz).\n- Log to the app space on the system disk (L), then browse, open and chart saved .ppklog files (key 8) in ~/PPK2_Logs.\n- Clear samples (DEL), dark/light theme (T), FN+H key help, FN+J screenshot. Hold 4 or ESC to exit.",
+    "categories": ["Hardware & IoT", "Development"],
+    "screenshots": [
+      "screenshot/simple-dark.png",
+      "screenshot/chart-dark.png",
+      "screenshot/power-dark.png",
+      "screenshot/logs-dark.png",
+      "screenshot/logic-dark.png",
+      "screenshot/chart-light.png"
+    ],
+    "icon": "assets/images/ppk2.png",
+    "license": "MIT",
+    "source_repo": "https://github.com/adwuard/cp_zero_ppk2",
+    "author": { "github": "adwuard", "display_name": "Hsuan Han Lai" },
+    "share_code": "PPK2",
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": false,
+      "additional_hardware": true,
+      "background_service": false,
+      "external_display": false
+    },
+    "locales": {
+      "zh-CN": {
+        "title": "PPK2 功率分析",
+        "summary": "连接 Nordic PPK2，实时查看电流与逻辑波形，控制供电并记录到系统盘。",
+        "description": "PPK2 功率分析把 CardputerZero 变成键盘驱动的 Nordic Power Profiler，用于 Nordic Power Profiler Kit II（PPK2）。\n\n主要功能：\n- 通过 USB 串口连接，自动识别 PPK2，按 5 选择串口，按 R 复位设备。\n- 实时动态图表与简洁模式（按 7 切换），显示平均电流、峰值、电荷量与时长。\n- 图表模式支持缩放（↑/↓）、平移（←/→）、全览（F）以及 D0–D7 逻辑输入叠加显示（G）。\n- 电源控制（按 6）：SMU / Ampere 模式、VDD 输出开关、0.8–5.0 V 稳压与采样率（100 kHz 至 10 Hz）。\n- 记录到系统盘的应用空间（按 L），并可浏览、打开 ~/PPK2_Logs 中已保存的 .ppklog 日志查看曲线（按 8）。\n- 清空采样（DEL）、明暗主题（T）、FN+H 按键帮助、FN+J 截屏；按住 4 或 ESC 退出应用。"
+      }
+    }
+  }
+}

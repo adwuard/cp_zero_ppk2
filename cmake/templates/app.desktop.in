@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PPK2 Power Profiler
+Comment=@APP_PACKAGE_DESCRIPTION@
+Exec=/usr/bin/@PROJECT_NAME@
+Icon=share/images/ppk2.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false
